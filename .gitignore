@@ -236,3 +236,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# mutmut mutants
+/mutants/
