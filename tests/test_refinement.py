@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -37,6 +38,36 @@ def _messages() -> list[ConversationMessage]:
     ]
 
 
+def _refine_bounded(
+    refiner: ItemRefiner,
+    *,
+    title: str,
+    description: str,
+    messages: list[ConversationMessage],
+    timeout: float = 2.0,
+) -> RefinementResult:
+    """Run refinement with a finite wall-clock guard so parser loops cannot hang the test suite."""
+    results: list[RefinementResult] = []
+    errors: list[Exception] = []
+    done = threading.Event()
+
+    def call() -> None:
+        try:
+            results.append(refiner.refine(title=title, description=description, messages=messages))
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=call, daemon=True)
+    worker.start()
+    assert done.wait(timeout), f"refine did not finish within {timeout}s"
+    worker.join(timeout)
+    if errors:
+        raise errors[0]
+    return results[0]
+
+
 def test_refiner_returns_reply_status_and_passes_transcript() -> None:
     prediction = dspy.Prediction(
         reply="Great. What should happen if the email is unknown?",
@@ -48,7 +79,7 @@ def test_refiner_returns_reply_status_and_passes_transcript() -> None:
     predictor = _FakePredictor(prediction)
     refiner = ItemRefiner(predictor=predictor)
 
-    result = refiner.refine(title="Password reset", description="Do password reset", messages=_messages())
+    result = _refine_bounded(refiner, title="Password reset", description="Do password reset", messages=_messages())
 
     assert result == RefinementResult(
         message="Great. What should happen if the email is unknown?",
@@ -79,7 +110,7 @@ def test_refiner_opens_conversation_with_understanding_summary_when_no_messages(
     predictor = _FakePredictor(prediction)
     refiner = ItemRefiner(predictor=predictor)
 
-    result = refiner.refine(title="Password reset", description="Do password reset", messages=[])
+    result = _refine_bounded(refiner, title="Password reset", description="Do password reset", messages=[])
 
     assert result.message.startswith("Here is what I understand so far")
     assert result.status.open_questions == ("What should happen for unknown emails?",)
@@ -99,7 +130,7 @@ def test_refiner_returns_proposed_description_only_when_ready() -> None:
     )
     refiner = ItemRefiner(predictor=_FakePredictor(prediction))
 
-    result = refiner.refine(title="Password reset", description="Body", messages=_messages())
+    result = _refine_bounded(refiner, title="Password reset", description="Body", messages=_messages())
 
     assert result.status.is_ready is True
     assert result.status.open_questions == ()
@@ -118,7 +149,7 @@ def test_refiner_normalizes_mapping_prediction() -> None:
     )
     refiner = ItemRefiner(predictor=predictor)
 
-    result = refiner.refine(title="Item", description="Body", messages=_messages())
+    result = _refine_bounded(refiner, title="Item", description="Body", messages=_messages())
 
     assert result.message == "The item is ready now."
     assert result.status.is_ready is True
@@ -138,7 +169,7 @@ def test_refiner_clamps_score(raw_score: object, expected: int) -> None:
     )
     refiner = ItemRefiner(predictor=_FakePredictor(prediction))
 
-    assert refiner.refine(title="Item", description="Body", messages=_messages()).status.score == expected
+    assert _refine_bounded(refiner, title="Item", description="Body", messages=_messages()).status.score == expected
 
 
 @pytest.mark.parametrize(
@@ -206,7 +237,7 @@ def test_refiner_builds_default_predictor_from_rendered_rules(monkeypatch: pytes
     monkeypatch.setattr(dspy, "Predict", _FakePredict)
 
     refiner = ItemRefiner(rules=custom_rules)
-    refiner.refine(title="Item", description="Body", messages=_messages())
+    _refine_bounded(refiner, title="Item", description="Body", messages=_messages())
 
     assert refiner.rules == custom_rules
     assert len(captured) == 1
@@ -241,7 +272,7 @@ def test_refiner_uses_lm_context_when_lm_is_given(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(dspy, "context", _RecordingContext)
 
-    result = refiner.refine(title="Item", description="Body", messages=_messages())
+    result = _refine_bounded(refiner, title="Item", description="Body", messages=_messages())
 
     assert result.status.score == 4
     assert contexts == [{"lm": lm}]

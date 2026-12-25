@@ -148,7 +148,7 @@ def _open_questions(raw: object) -> tuple[str, ...]:
         text = line.strip()
         if not text:
             continue
-        while text[:2] in {"- ", "* "}:
+        while text.startswith(("- ", "* ")):
             text = text[2:].strip()
         if text.casefold() in {"none", "n/a", "no questions", "no open questions"}:
             continue

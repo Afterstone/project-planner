@@ -22,6 +22,7 @@ class _DspyBoundary:
     def __init__(self) -> None:
         self.signatures: list[dspy.Signature] = []
         self.contexts: list[dict[str, object]] = []
+        self.predictor_calls: list[dict[str, object]] = []
 
 
 def _stub_dspy(monkeypatch: pytest.MonkeyPatch) -> _DspyBoundary:
@@ -32,6 +33,7 @@ def _stub_dspy(monkeypatch: pytest.MonkeyPatch) -> _DspyBoundary:
             boundary.signatures.append(signature)
 
         def __call__(self, **kwargs: object) -> object:
+            boundary.predictor_calls.append(kwargs)
             if "conversation" in kwargs:
                 return dspy.Prediction(
                     reply="What should happen next?",
@@ -315,6 +317,14 @@ def test_service_from_settings_builds_shared_reviewers_eagerly(tmp_path: Path, m
     assert len(boundary.signatures) == 2
     assert all("Check custom." in signature.instructions for signature in boundary.signatures)
     assert all("Changed instruction." not in signature.instructions for signature in boundary.signatures)
+    assert boundary.predictor_calls == [
+        {"title": "A good item", "description": "Body text"},
+        {
+            "title": "A good item",
+            "description": "Body text",
+            "conversation": "Reviewer: Clarify the goal.",
+        },
+    ]
 
 
 def test_service_from_settings_checks_rules_before_missing_llm_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

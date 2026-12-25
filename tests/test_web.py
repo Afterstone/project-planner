@@ -253,6 +253,7 @@ class _DspyBoundary:
     def __init__(self) -> None:
         self.signatures: list[dspy.Signature] = []
         self.contexts: list[dict[str, object]] = []
+        self.predictor_calls: list[dict[str, object]] = []
 
 
 def _stub_dspy(monkeypatch: pytest.MonkeyPatch) -> _DspyBoundary:
@@ -263,6 +264,7 @@ def _stub_dspy(monkeypatch: pytest.MonkeyPatch) -> _DspyBoundary:
             boundary.signatures.append(signature)
 
         def __call__(self, **kwargs: object) -> object:
+            boundary.predictor_calls.append(kwargs)
             if "conversation" in kwargs:
                 return dspy.Prediction(
                     reply="What should happen next?",
@@ -730,6 +732,13 @@ def test_default_service_factory_wires_refiner_for_refine_endpoint(tmp_path: Pat
     assert boundary.contexts == [{"lm": sentinel_lm}]
     assert len(boundary.signatures) == 2
     assert all("Check the custom default rule." in signature.instructions for signature in boundary.signatures)
+    assert boundary.predictor_calls == [
+        {
+            "title": "A vague item",
+            "description": "Search is slow.",
+            "conversation": "Reviewer: Find customers by email quickly.",
+        }
+    ]
 
 
 def test_app_shares_one_reviewer_build_across_review_and_refine_requests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -772,6 +781,15 @@ def test_app_shares_one_reviewer_build_across_review_and_refine_requests(tmp_pat
     assert len(boundary.signatures) == 2
     assert all("First instruction." in signature.instructions for signature in boundary.signatures)
     assert all("Second instruction." not in signature.instructions for signature in boundary.signatures)
+    assert boundary.predictor_calls == [
+        {"title": "A good item", "description": "Description"},
+        {
+            "title": "A good item",
+            "description": "Description",
+            "conversation": "Reviewer: Email and password.",
+        },
+        {"title": "A good item", "description": "Description"},
+    ]
 
 
 def test_app_reports_broken_rules_before_missing_llm_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

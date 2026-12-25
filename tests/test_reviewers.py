@@ -14,7 +14,7 @@ from project_planner.config import Settings
 from project_planner.judge_rules import RuleFileError
 from project_planner.llm import LLMConfigError
 from project_planner.quality import QualityAssessment
-from project_planner.refinement import RefinementResult, RefinementStatus
+from project_planner.refinement import RefinementResult, RefinementStatus, format_conversation
 from project_planner.reviewers import LLMReviewers
 
 
@@ -110,7 +110,10 @@ def test_quality_judge_handle_builds_lazily_and_reuses_the_build(tmp_path: Path,
     assert boundary.contexts == [{"lm": sentinel_lm}, {"lm": sentinel_lm}]
     assert len(boundary.signatures) == 2
     assert all("State the goal clearly." in signature.instructions for signature in boundary.signatures)
-    assert len(boundary.predictor_calls) == 2
+    assert boundary.predictor_calls == [
+        {"title": "Add login", "description": "Users need to log in."},
+        {"title": "Add login", "description": "Users need to log in."},
+    ]
 
 
 def test_refiner_shares_the_judges_lm_and_rule_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -146,6 +149,14 @@ def test_refiner_shares_the_judges_lm_and_rule_snapshot(tmp_path: Path, monkeypa
     assert len(boundary.signatures) == 2
     assert all("First instruction." in signature.instructions for signature in boundary.signatures)
     assert all("Second instruction." not in signature.instructions for signature in boundary.signatures)
+    assert boundary.predictor_calls == [
+        {"title": "Add login", "description": "Users need to log in."},
+        {
+            "title": "Add login",
+            "description": "Users need to log in.",
+            "conversation": format_conversation([]),
+        },
+    ]
 
 
 def test_ensure_builds_eagerly_and_is_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
