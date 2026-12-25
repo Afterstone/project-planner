@@ -1,7 +1,10 @@
 "use strict";
 
 const STORAGE_KEY = "project-planner.reviews.v1";
-const REFINE_STORAGE_KEY = "project-planner.refinements.v1";
+const REFINE_STORAGE_KEY = "project-planner.refinements.v2";
+const LEGACY_REFINE_STORAGE_KEY = "project-planner.refinements.v1";
+const QUALITY_SCORE_MAX = 5;
+const READINESS_SCORE_MAX = 10;
 
 function cleanHint(value) {
   if (typeof value !== "string") return "";
@@ -133,6 +136,17 @@ function formatCount(count, singular) {
   return `${count} ${singular}${count === 1 ? "" : "s"}`;
 }
 
+function clampScore(value, max) {
+  return Math.max(1, Math.min(max, Number(value) || 1));
+}
+
+function scaleQualityToReadiness(score) {
+  return clampScore(
+    Math.round(clampScore(score, QUALITY_SCORE_MAX) * (READINESS_SCORE_MAX / QUALITY_SCORE_MAX)),
+    READINESS_SCORE_MAX,
+  );
+}
+
 async function api(path, options = {}) {
   let response;
   try {
@@ -182,13 +196,31 @@ function persistReviews() {
   }
 }
 
-function readStoredRefinements() {
+function readStoredRefinementMap(key) {
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(REFINE_STORAGE_KEY) || "{}");
+    const parsed = JSON.parse(window.localStorage.getItem(key) || "{}");
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
+}
+
+function readStoredRefinements() {
+  const current = readStoredRefinementMap(REFINE_STORAGE_KEY);
+  const legacy = readStoredRefinementMap(LEGACY_REFINE_STORAGE_KEY);
+  const refinements = {};
+  for (const [id, entry] of Object.entries(legacy)) {
+    if (!entry || typeof entry !== "object") continue;
+    const status =
+      entry.status && typeof entry.status === "object"
+        ? { ...entry.status, score: scaleQualityToReadiness(entry.status.score) }
+        : entry.status;
+    refinements[id] = { ...entry, status };
+  }
+  for (const [id, entry] of Object.entries(current)) {
+    if (entry && typeof entry === "object") refinements[id] = entry;
+  }
+  return refinements;
 }
 
 function persistRefinements() {
@@ -467,6 +499,40 @@ function stopReviewAll() {
 /* Rendering                                                           */
 /* ------------------------------------------------------------------ */
 
+function hasRefinementStatus(refinement) {
+  return Boolean(refinement && refinement.status && refinement.messages.length > 0);
+}
+
+function itemState(item) {
+  const refinement = state.refinements.get(item.id);
+  if (hasRefinementStatus(refinement)) {
+    const status = refinement.status;
+    const stage = refinementStage(status);
+    return {
+      source: "refinement",
+      isReady: Boolean(status.is_ready),
+      score: clampScore(status.score, READINESS_SCORE_MAX),
+      maxScore: READINESS_SCORE_MAX,
+      label: stage.label,
+      tone: stage.tone,
+      refinement,
+    };
+  }
+  const review = state.reviews.get(item.id);
+  if (review) {
+    return {
+      source: "review",
+      isReady: Boolean(review.is_well_written),
+      score: clampScore(review.score, QUALITY_SCORE_MAX),
+      maxScore: QUALITY_SCORE_MAX,
+      label: review.is_well_written ? "Well written" : "Needs work",
+      tone: review.is_well_written ? "good" : "bad",
+      review,
+    };
+  }
+  return null;
+}
+
 function renderAll() {
   renderBoard();
   renderStats();
@@ -525,9 +591,9 @@ function renderStats() {
   let well = 0;
   let needs = 0;
   for (const item of state.items) {
-    const review = state.reviews.get(item.id);
-    if (!review) continue;
-    if (review.is_well_written) well += 1;
+    const status = itemState(item);
+    if (!status) continue;
+    if (status.isReady) well += 1;
     else needs += 1;
   }
   const total = state.items.length;
@@ -555,13 +621,13 @@ function visibleItems() {
   const verdict = state.filters.verdict;
 
   const items = state.items.filter((item) => {
-    const status = String(item.status || "");
-    if (wantedStatus !== "all" && status.toLowerCase() !== wantedStatus) return false;
+    const columnStatus = String(item.status || "");
+    if (wantedStatus !== "all" && columnStatus.toLowerCase() !== wantedStatus) return false;
 
-    const review = state.reviews.get(item.id);
-    if (verdict === "well-written" && !(review && review.is_well_written)) return false;
-    if (verdict === "needs-work" && !(review && !review.is_well_written)) return false;
-    if (verdict === "unreviewed" && review) return false;
+    const status = itemState(item);
+    if (verdict === "well-written" && !(status && status.isReady)) return false;
+    if (verdict === "needs-work" && !(status && !status.isReady)) return false;
+    if (verdict === "unreviewed" && status) return false;
 
     if (query) {
       const haystack = [item.title, item.body, item.status, item.repository, typeof item.number === "number" ? `#${item.number}` : ""]
@@ -576,12 +642,12 @@ function visibleItems() {
   if (state.filters.sort === "score-asc" || state.filters.sort === "score-desc") {
     const direction = state.filters.sort === "score-asc" ? 1 : -1;
     items.sort((a, b) => {
-      const reviewA = state.reviews.get(a.id);
-      const reviewB = state.reviews.get(b.id);
-      if (reviewA && !reviewB) return -1;
-      if (!reviewA && reviewB) return 1;
-      if (!reviewA && !reviewB) return 0;
-      return (reviewA.score - reviewB.score) * direction;
+      const statusA = itemState(a);
+      const statusB = itemState(b);
+      if (statusA && !statusB) return -1;
+      if (!statusA && statusB) return 1;
+      if (!statusA && !statusB) return 0;
+      return (statusA.score / statusA.maxScore - statusB.score / statusB.maxScore) * direction;
     });
   }
   return items;
@@ -645,8 +711,10 @@ function statusPill(status) {
 function renderItemCard(item) {
   const review = state.reviews.get(item.id);
   const refinement = state.refinements.get(item.id);
+  const status = itemState(item);
   const isReviewing = state.reviewingIds.has(item.id);
-  const tone = review ? (review.is_well_written ? " is-good" : " is-needs-work") : "";
+  const tone =
+    status && status.tone === "good" ? " is-good" : status && status.tone === "warn" ? " is-warn" : status ? " is-needs-work" : "";
   const card = el("article", {
     class: `item-card${tone}${isReviewing ? " is-loading" : ""}`,
     dataset: { id: item.id },
@@ -661,21 +729,20 @@ function renderItemCard(item) {
     text: titleText,
   });
 
-  const refineChip = refinement && refinement.messages.length > 1 ? refinementStatusChip(refinement) : null;
   const identity = el(
     "div",
     { class: "item-identity" },
     statusPill(item.status),
     el("span", { class: "item-number", text: typeof item.number === "number" ? `#${item.number}` : "draft" }),
     item.repository ? el("span", { class: "item-repo", text: String(item.repository) }) : null,
-    refineChip,
     el("h3", { class: "item-title" }, titleNode),
   );
 
-  const badge = review
+  const badgeTone = status && status.tone === "good" ? "good" : status && status.tone === "warn" ? "warn" : "bad";
+  const badge = status
     ? el("span", {
-        class: `badge ${review.is_well_written ? "badge-good" : "badge-bad"}`,
-        text: `${review.score}/5 · ${review.is_well_written ? "Well written" : "Needs work"}`,
+        class: `badge badge-${badgeTone}`,
+        text: `${status.score}/${status.maxScore} · ${status.label}`,
       })
     : el("span", { class: "badge badge-neutral", text: "Not reviewed" });
 
@@ -684,7 +751,7 @@ function renderItemCard(item) {
     type: "button",
     dataset: { action: "refine", id: item.id },
     "aria-haspopup": "dialog",
-    text: refinement && refinement.messages.length > 1 ? "Continue refinement" : "Refine",
+    text: refinement && refinement.messages.length > 0 ? "Continue refinement" : "Refine",
   });
 
   const reviewButton = el(
@@ -733,12 +800,69 @@ function renderItemCard(item) {
     );
   }
 
-  if (review) card.append(renderReviewPanel(item, review));
+  if (status && status.source === "refinement") card.append(renderRefinementSummaryPanel(item, status.refinement));
+  else if (review) card.append(renderReviewPanel(item, review));
   return card;
 }
 
+function renderRefinementSummaryPanel(item, refinement) {
+  const status = refinement.status;
+  const stage = refinementStage(status);
+  const score = clampScore(status.score, READINESS_SCORE_MAX);
+  const toneClass = stage.tone === "good" ? "is-good" : stage.tone === "warn" ? "is-warn" : "is-needs-work";
+  const panel = el("div", { class: `review-panel ${toneClass}` });
+
+  panel.append(
+    el(
+      "div",
+      { class: "review-verdict" },
+      el("span", { class: "verdict-badge", text: stage.label }),
+      scoreMeter(score, { max: READINESS_SCORE_MAX, label: "Readiness score" }),
+      el("span", { class: "score-text", text: `Readiness ${score}/${READINESS_SCORE_MAX}` }),
+    ),
+  );
+
+  const questions = refinementQuestions(refinement);
+  if (questions.length > 0) {
+    panel.append(
+      el(
+        "div",
+        { class: "review-block" },
+        el("h4", { text: "Open questions" }),
+        el(
+          "ul",
+          { class: "refine-summary-questions" },
+          ...questions.map((question) => el("li", { text: question })),
+        ),
+      ),
+    );
+  }
+
+  const suggestion = typeof status.suggested_description === "string" ? status.suggested_description.trim() : "";
+  if (suggestion) {
+    panel.append(
+      el(
+        "div",
+        { class: "review-block" },
+        el(
+          "div",
+          { class: "suggestion-header" },
+          el("h4", { text: "Proposed description" }),
+          el(
+            "button",
+            { class: "button button-small button-ghost", type: "button", dataset: { action: "copy-proposal", id: item.id } },
+            "Copy proposal",
+          ),
+        ),
+        el("pre", { class: "suggestion-text", text: suggestion }),
+      ),
+    );
+  }
+  return panel;
+}
+
 function renderReviewPanel(item, review) {
-  const score = Math.max(1, Math.min(5, Number(review.score) || 1));
+  const score = clampScore(review.score, QUALITY_SCORE_MAX);
   const panel = el("div", { class: `review-panel ${review.is_well_written ? "is-good" : "is-needs-work"}` });
 
   panel.append(
@@ -747,7 +871,7 @@ function renderReviewPanel(item, review) {
       { class: "review-verdict" },
       el("span", { class: "verdict-badge", text: review.is_well_written ? "Well written" : "Needs work" }),
       scoreMeter(score),
-      el("span", { class: "score-text", text: `Score ${score}/5` }),
+      el("span", { class: "score-text", text: `Score ${score}/${QUALITY_SCORE_MAX}` }),
     ),
     el(
       "div",
@@ -780,10 +904,17 @@ function renderReviewPanel(item, review) {
   return panel;
 }
 
-function scoreMeter(score) {
-  const meter = el("span", { class: `score-meter score-${score}`, role: "img", "aria-label": `Quality score ${score} out of 5` });
-  for (let index = 1; index <= 5; index += 1) {
-    meter.append(el("span", { class: `score-segment${index <= score ? " is-filled" : ""}` }));
+function scoreMeter(score, { max = QUALITY_SCORE_MAX, label = "Quality score" } = {}) {
+  const value = clampScore(score, max);
+  const ratio = value / max;
+  const tone = ratio <= 0.4 ? "bad" : ratio <= 0.6 ? "warn" : "good";
+  const meter = el("span", {
+    class: `score-meter score-tone-${tone}`,
+    role: "img",
+    "aria-label": `${label} ${value} out of ${max}`,
+  });
+  for (let index = 1; index <= max; index += 1) {
+    meter.append(el("span", { class: `score-segment${index <= value ? " is-filled" : ""}` }));
   }
   return meter;
 }
@@ -891,17 +1022,8 @@ function showToast(message, tone = "info") {
 function refinementStage(status) {
   if (!status) return { key: "not-started", label: "Not started", tone: "neutral" };
   if (status.is_ready) return { key: "ready", label: "Ready", tone: "good" };
-  if (Number(status.score) >= 3) return { key: "refining", label: "Needs polish", tone: "warn" };
+  if (Number(status.score) >= 6) return { key: "refining", label: "Needs polish", tone: "warn" };
   return { key: "clarifying", label: "Needs details", tone: "bad" };
-}
-
-function refinementStatusChip(refinement) {
-  const stage = refinementStage(refinement.status);
-  const score = refinement.status ? ` · ${Math.max(1, Math.min(5, Number(refinement.status.score) || 1))}/5` : "";
-  return el("span", {
-    class: `refine-chip refine-chip-${stage.tone}`,
-    text: `Refinement: ${stage.label}${score}`,
-  });
 }
 
 function ensureRefinement(item) {
@@ -912,7 +1034,7 @@ function ensureRefinement(item) {
   const status = review
     ? {
         is_ready: review.is_well_written,
-        score: Number(review.score) || 1,
+        score: scaleQualityToReadiness(review.score),
         open_questions: [],
         suggested_description: "",
       }
@@ -1066,7 +1188,7 @@ function refinementQuestions(refinement) {
 function renderRefineCaseStatus(refinement) {
   const status = refinement.status;
   const stage = refinementStage(status);
-  const score = status ? Math.max(1, Math.min(5, Number(status.score) || 1)) : null;
+  const score = status ? clampScore(status.score, READINESS_SCORE_MAX) : null;
   const summaries = {
     "not-started": "Send a message to begin; the assistant will clarify before drafting anything.",
     clarifying: "The assistant is asking clarifying questions before it writes any proposal.",
@@ -1081,8 +1203,11 @@ function renderRefineCaseStatus(refinement) {
     el(
       "span",
       { class: "refine-case-score" },
-      score !== null ? scoreMeter(score) : null,
-      el("span", { class: "score-text", text: score !== null ? `Readiness ${score}/5` : "Not scored yet" }),
+      score !== null ? scoreMeter(score, { max: READINESS_SCORE_MAX, label: "Readiness score" }) : null,
+      el("span", {
+        class: "score-text",
+        text: score !== null ? `Readiness ${score}/${READINESS_SCORE_MAX}` : "Not scored yet",
+      }),
     ),
     el("span", { class: "refine-status-summary", text: summaries[stage.key] }),
     el("span", { class: "refine-turn-count", text: formatCount(refinement.messages.length, "message") }),
@@ -1555,9 +1680,21 @@ async function copySuggestion(id, button) {
   const review = state.reviews.get(id);
   const text = review && typeof review.suggested_description === "string" ? review.suggested_description.trim() : "";
   if (!text) return;
+  await copyWithFeedback(text, button, "Suggested description copied to the clipboard.", "suggested description");
+}
+
+async function copyProposal(id, button) {
+  const refinement = state.refinements.get(id);
+  const status = refinement && refinement.status;
+  const text = status && typeof status.suggested_description === "string" ? status.suggested_description.trim() : "";
+  if (!text) return;
+  await copyWithFeedback(text, button, "Proposed description copied to the clipboard.", "proposed description");
+}
+
+async function copyWithFeedback(text, button, successMessage, descriptionName) {
   const copied = await copyText(text);
   if (copied) {
-    showToast("Suggested description copied to the clipboard.", "success");
+    showToast(successMessage, "success");
     const original = button.textContent;
     button.textContent = "Copied!";
     window.setTimeout(() => {
@@ -1566,7 +1703,7 @@ async function copySuggestion(id, button) {
   } else {
     showAlert({
       title: "Could not copy",
-      message: "Your browser blocked clipboard access. Select the suggested description and copy it manually.",
+      message: `Your browser blocked clipboard access. Select the ${descriptionName} and copy it manually.`,
       hint: "",
     });
   }
@@ -1592,6 +1729,7 @@ function onListClick(event) {
     else if (action === "refine") openRefinement(id, target);
     else if (action === "toggle-description") toggleDescription(id, target);
     else if (action === "copy-suggestion") copySuggestion(id, target);
+    else if (action === "copy-proposal") copyProposal(id, target);
     else if (action === "retry-board") loadBoard();
     return;
   }

@@ -121,12 +121,12 @@ def test_refiner_normalizes_mapping_prediction() -> None:
 
     assert result.message == "The item is ready now."
     assert result.status.is_ready is True
-    assert result.status.score == 5
+    assert result.status.score == 9
     assert result.status.open_questions == ("Who owns the follow-up?",)
     assert result.status.suggested_description == "Updated description."
 
 
-@pytest.mark.parametrize(("raw_score", "expected"), [(0, 1), (-2, 1), (8, 5), ("4", 4), (2, 2)])
+@pytest.mark.parametrize(("raw_score", "expected"), [(0, 1), (-2, 1), (8, 8), (12, 10), ("4", 4), (2, 2)])
 def test_refiner_clamps_score(raw_score: object, expected: int) -> None:
     prediction = SimpleNamespace(
         reply="Reply",
@@ -216,6 +216,7 @@ def test_refiner_builds_default_predictor_from_rendered_rules(monkeypatch: pytes
     assert "conversation transcript is empty" in instructions
     assert "Recommended:" in instructions
     assert "suggested_description as an empty string" in instructions
+    assert "score to an integer from 1 to 10" in instructions
     assert render_instructions(custom_rules) in instructions
     assert "Active rule: Require an owner." in instructions
     assert "Disabled rule" not in instructions

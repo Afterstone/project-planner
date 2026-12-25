@@ -166,7 +166,9 @@ HTML/CSS/JavaScript dashboard (no Node build step). The page lets you:
 - Review a single item or the whole backlog. Review-all streams results as they arrive and has
   a progress bar and a Stop button.
 - Read the verdict, 1–5 score, feedback, and suggested rewrite for each item, and copy a
-  suggestion with one click.
+  suggestion with one click. Once an item has a refinement conversation, its card, the summary
+  stats, filters, and score sort use the current 1–10 refinement readiness instead, so the
+  dashboard stays in sync with the refined task.
 - Click an item (or its **Refine** button) to open a refinement panel. It is a back-and-forth
   conversation with the LLM reviewer: when you open the panel, the assistant starts by summarizing
   what it currently understands about the task from the title and description, then grills you with
@@ -201,7 +203,7 @@ API endpoints (interactive docs at `/api/docs`):
 | `GET /api/reviews/stream` | Server-Sent Events stream for reviewing the whole backlog |
 
 The refinement endpoint returns the assistant's next `message` and the updated case `status`
-(`is_ready`, 1–5 `score`, `open_questions`, and `suggested_description`). `suggested_description`
+(`is_ready`, 1–10 readiness `score`, `open_questions`, and `suggested_description`). `suggested_description`
 stays empty while `is_ready` is false so the assistant cannot propose rewritten text before it has
 enough information. The refiner lives in `src/project_planner/refinement.py` and uses the same
 configurable judge rules as the quality review.

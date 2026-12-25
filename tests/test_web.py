@@ -76,7 +76,7 @@ class _FakeService:
             message="Q1 - Missing customer state: What should happen if the customer is not found?\nRecommended: Show a clear empty state.",
             status=RefinementStatus(
                 is_ready=False,
-                score=3,
+                score=7,
                 open_questions=("What should happen if the customer is not found?",),
                 suggested_description="",
             ),
@@ -388,7 +388,7 @@ def test_refine_item_endpoint_continues_conversation_and_returns_status() -> Non
         },
         "status": {
             "is_ready": False,
-            "score": 3,
+            "score": 7,
             "open_questions": ["What should happen if the customer is not found?"],
             "suggested_description": "",
         },
@@ -583,11 +583,11 @@ def test_lazy_refiner_builds_lm_only_on_first_conversation_turn(monkeypatch: pyt
     results = [
         RefinementResult(
             message="First reply",
-            status=RefinementStatus(is_ready=False, score=2, open_questions=("Who is this for?",), suggested_description="Draft."),
+            status=RefinementStatus(is_ready=False, score=4, open_questions=("Who is this for?",), suggested_description="Draft."),
         ),
         RefinementResult(
             message="Second reply",
-            status=RefinementStatus(is_ready=True, score=5, open_questions=(), suggested_description="Final."),
+            status=RefinementStatus(is_ready=True, score=10, open_questions=(), suggested_description="Final."),
         ),
     ]
 

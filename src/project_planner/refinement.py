@@ -65,8 +65,13 @@ _REFINEMENT_INSTRUCTION = (
     "- Return suggested_description as an empty string. Never rewrite or propose the item text early.\n"
     "- List the unresolved questions from the current round in open_questions, one short question per "
     "line. Return an empty string for open_questions only when is_ready is true.\n\n"
+    "Always set score to an integer from 1 to 10, where 1 means the item is far from ready and 10 means "
+    "it satisfies every rule and needs no further refinement.\n\n"
     "Apply these evaluation rules when deciding whether the item is ready:\n"
 )
+
+_MIN_READINESS_SCORE = 1
+_MAX_READINESS_SCORE = 10
 
 
 class RefinementError(RuntimeError):
@@ -83,7 +88,7 @@ class ConversationMessage:
 
 @dataclass(frozen=True)
 class RefinementStatus:
-    """Current readiness of an item as reported by the refinement assistant."""
+    """Current readiness of an item as reported by the refinement assistant, scored from 1 to 10."""
 
     is_ready: bool
     score: int
@@ -110,7 +115,7 @@ class ItemRefinementSignature(dspy.Signature):
     description: str = dspy.InputField(desc="Current text description (body) of the backlog item.")
     conversation: str = dspy.InputField(desc="Transcript of the refinement conversation so far, or a note that it is empty when the assistant must open it.")
     reply: str = dspy.OutputField(desc="Conversational reply to the reviewer that moves the refinement forward.")
-    score: int = dspy.OutputField(desc="Current item quality score from 1 (unusable) to 5 (excellent).")
+    score: int = dspy.OutputField(desc="Current readiness score from 1 (far from ready) to 10 (fully ready).")
     is_ready: bool = dspy.OutputField(desc="True only if the item now satisfies every rule and needs no further refinement.")
     open_questions: str = dspy.OutputField(desc="Remaining questions blocking readiness, one per line; empty when ready.")
     suggested_description: str = dspy.OutputField(desc="Best complete rewritten description so far, incorporating details from the conversation.")
@@ -160,7 +165,7 @@ def _coerce_score(raw: object) -> int:
             raise RefinementError(f"The LLM returned an invalid score: {raw!r}.") from exc
     else:
         raise RefinementError(f"The LLM returned an invalid score: {raw!r}.")
-    return max(1, min(5, score))
+    return max(_MIN_READINESS_SCORE, min(_MAX_READINESS_SCORE, score))
 
 
 def _open_questions(raw: object) -> tuple[str, ...]:

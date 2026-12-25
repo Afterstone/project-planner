@@ -677,6 +677,10 @@ a:hover {
   border-left: 4px solid var(--good);
 }
 
+.item-card.is-warn {
+  border-left: 4px solid var(--warn);
+}
+
 .item-card.is-needs-work {
   border-left: 4px solid var(--bad);
 }
@@ -787,6 +791,12 @@ a:hover {
   color: var(--good);
 }
 
+.badge-warn {
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+  color: var(--warn);
+}
+
 .badge-bad {
   background: var(--bad-bg);
   border-color: var(--bad-border);
@@ -851,6 +861,11 @@ a:hover {
   background: color-mix(in srgb, var(--good-bg) 55%, var(--surface-2));
 }
 
+.review-panel.is-warn {
+  border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface-2));
+}
+
 .review-panel.is-needs-work {
   border-color: var(--bad-border);
   background: color-mix(in srgb, var(--bad-bg) 50%, var(--surface-2));
@@ -877,6 +892,10 @@ a:hover {
   color: var(--good);
 }
 
+.review-panel.is-warn .verdict-badge {
+  color: var(--warn);
+}
+
 .review-panel.is-needs-work .verdict-badge {
   color: var(--bad);
 }
@@ -886,17 +905,15 @@ a:hover {
   gap: 3px;
 }
 
-.score-meter.score-1,
-.score-meter.score-2 {
+.score-meter.score-tone-bad {
   color: var(--bad);
 }
 
-.score-meter.score-3 {
+.score-meter.score-tone-warn {
   color: var(--warn);
 }
 
-.score-meter.score-4,
-.score-meter.score-5 {
+.score-meter.score-tone-good {
   color: var(--good);
 }
 
@@ -934,6 +951,16 @@ a:hover {
   color: var(--text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.refine-summary-questions {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0;
+  padding-left: 1.15rem;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--text);
 }
 
 .suggestion-header {
