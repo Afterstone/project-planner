@@ -37,6 +37,9 @@ dev = [
     "pytest-xdist>=3.9.0",
     "ruff>=0.17.8",
     "ty>=1.5.0",
+    "yamlfix>=1.19.1",
+    "yamllint>=1.38.0",
+    "zizmor>=1.33.1",
 ]
 
 [tool.uv]
@@ -71,6 +74,9 @@ ignore = []
 ]
 
 [tool.ruff.format]
+
+[tool.ty.src]
+exclude = ["tests"]
 
 [tool.bandit.assert_used]
 skips = ["*_test.py", "*test_*.py"]

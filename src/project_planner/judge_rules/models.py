@@ -37,9 +37,7 @@ def _validate_rule_id(value: object) -> str:
     if not rule_id:
         raise RuleValidationError("Judge rule id must not be empty.")
     if not _RULE_ID_PATTERN.fullmatch(rule_id):
-        raise RuleValidationError(
-            f"Judge rule id {rule_id!r} must be lowercase kebab-case (letters, digits, and single hyphens, starting with a letter)."
-        )
+        raise RuleValidationError(f"Judge rule id {rule_id!r} must be lowercase kebab-case (letters, digits, and single hyphens, starting with a letter).")
     return rule_id
 
 
@@ -198,9 +196,7 @@ class JudgeRuleSet:
             existing = result.get(patch.id)
             if existing is None:
                 if patch.title is None or patch.instruction is None:
-                    raise RuleValidationError(
-                        f"New judge rule {patch.id!r} must define both 'title' and 'instruction'."
-                    )
+                    raise RuleValidationError(f"New judge rule {patch.id!r} must define both 'title' and 'instruction'.")
                 rule = JudgeRule(
                     id=patch.id,
                     title=patch.title,
