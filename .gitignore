@@ -239,3 +239,4 @@ __marimo__/
 
 # mutmut mutants
 /mutants/
+/.mutmut-cache/
