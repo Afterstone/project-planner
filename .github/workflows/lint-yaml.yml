@@ -1,20 +1,21 @@
-name: Lint / yamllint
+name: Lint / YAML
 on:
   pull_request:
     paths:
       - '**/*.yml'
       - '**/*.yaml'
+      - .github/config/yamlfix.toml
       - .github/config/yamllint.yaml
       - .github/actions/setup-uv/**
-      - .github/workflows/lint-yamllint.yml
+      - .github/workflows/lint-yaml.yml
 permissions:
   contents: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  yamllint:
-    name: Lint / yamllint
+  yaml:
+    name: Lint / YAML
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -23,7 +24,15 @@ jobs:
           persist-credentials: false
       - name: Set up uv
         uses: $/.github/actions/setup-uv
+      - name: Check YAML formatting
+        run: |-
+          mapfile -t files < <(git ls-files '*.yml' '*.yaml' | grep -Ev '^(judge_rules\.yaml|\.agents/)' || true)
+          if [ "${#files[@]}" -eq 0 ]; then
+            exit 0
+          fi
+          uv run --frozen yamlfix --check -c .github/config/yamlfix.toml "${files[@]}"
       - name: Lint YAML
+        if: ${{ !cancelled() }}
         run: |-
           mapfile -t files < <(git ls-files '*.yml' '*.yaml')
           if [ "${#files[@]}" -eq 0 ]; then

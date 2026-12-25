@@ -1,4 +1,4 @@
-name: Type check / ty
+name: Lint / Python
 on:
   pull_request:
     paths:
@@ -7,15 +7,15 @@ on:
       - uv.lock
       - .python-version
       - .github/actions/setup-uv/**
-      - .github/workflows/type-check-ty.yml
+      - .github/workflows/lint-python.yml
 permissions:
   contents: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  ty:
-    name: Type check / ty
+  python:
+    name: Lint / Python
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -24,5 +24,11 @@ jobs:
           persist-credentials: false
       - name: Set up uv
         uses: $/.github/actions/setup-uv
+      - name: Lint
+        run: uv run --frozen ruff check --output-format=github .
+      - name: Check formatting
+        if: ${{ !cancelled() }}
+        run: uv run --frozen ruff format --check .
       - name: Type check
+        if: ${{ !cancelled() }}
         run: uv run --frozen ty check
