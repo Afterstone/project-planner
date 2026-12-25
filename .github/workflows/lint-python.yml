@@ -24,11 +24,11 @@ jobs:
           persist-credentials: false
       - name: Set up uv
         uses: $/.github/actions/setup-uv
-      - name: Lint
-        run: uv run --frozen ruff check --output-format=github .
-      - name: Check formatting
+      - name: Ruff lint
+        run: uv run --frozen prek run ruff-check --all-files --show-diff-on-failure
+      - name: Ruff format
         if: ${{ !cancelled() }}
-        run: uv run --frozen ruff format --check .
+        run: uv run --frozen prek run ruff-format --all-files --show-diff-on-failure
       - name: Type check
         if: ${{ !cancelled() }}
-        run: uv run --frozen ty check
+        run: uv run --frozen prek run ty --all-files --show-diff-on-failure

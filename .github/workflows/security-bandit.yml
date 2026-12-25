@@ -24,5 +24,5 @@ jobs:
           persist-credentials: false
       - name: Set up uv
         uses: $/.github/actions/setup-uv
-      - name: Security scan
-        run: uv run --frozen bandit -c pyproject.toml -r src -q
+      - name: Run pre-commit hook
+        run: uv run --frozen prek run bandit --all-files --show-diff-on-failure

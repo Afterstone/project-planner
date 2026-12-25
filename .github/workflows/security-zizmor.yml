@@ -23,5 +23,5 @@ jobs:
           persist-credentials: false
       - name: Set up uv
         uses: $/.github/actions/setup-uv
-      - name: Audit workflows
-        run: uv run --frozen zizmor --config .github/config/zizmor.yml .
+      - name: Run pre-commit hook
+        run: uv run --frozen prek run zizmor --all-files --show-diff-on-failure

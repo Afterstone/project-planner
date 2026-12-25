@@ -24,18 +24,8 @@ jobs:
           persist-credentials: false
       - name: Set up uv
         uses: $/.github/actions/setup-uv
-      - name: Check YAML formatting
-        run: |-
-          mapfile -t files < <(git ls-files '*.yml' '*.yaml' | grep -Ev '^(judge_rules\.yaml|\.agents/)' || true)
-          if [ "${#files[@]}" -eq 0 ]; then
-            exit 0
-          fi
-          uv run --frozen yamlfix --check -c .github/config/yamlfix.toml "${files[@]}"
-      - name: Lint YAML
+      - name: yamlfix
+        run: uv run --frozen prek run yamlfix --all-files --show-diff-on-failure
+      - name: yamllint
         if: ${{ !cancelled() }}
-        run: |-
-          mapfile -t files < <(git ls-files '*.yml' '*.yaml')
-          if [ "${#files[@]}" -eq 0 ]; then
-            exit 0
-          fi
-          uv run --frozen yamllint -c .github/config/yamllint.yaml "${files[@]}"
+        run: uv run --frozen prek run yamllint --all-files --show-diff-on-failure
