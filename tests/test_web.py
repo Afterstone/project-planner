@@ -26,7 +26,8 @@ from project_planner.github import (
 )
 from project_planner.judge_rules import JudgeRuleSet, RuleFileError
 from project_planner.llm import LLMConfigError
-from project_planner.quality import QualityAssessment, QualityReviewError
+from project_planner.llm_response import LLMResponseError
+from project_planner.quality import QualityAssessment
 from project_planner.refinement import (
     ConversationMessage,
     RefinementError,
@@ -358,7 +359,7 @@ def test_review_item_endpoint_reviews_the_supplied_item() -> None:
     [
         (LLMConfigError("OPENROUTER_API_KEY is not set."), 503, "llm_config", "OPENROUTER_API_KEY is not set."),
         (RuleFileError("Invalid YAML in judge rules file."), 503, "rules_error", "Invalid YAML in judge rules file."),
-        (QualityReviewError("The LLM returned an invalid score: 'great'."), 502, "llm_error", "The LLM returned an invalid score: 'great'."),
+        (LLMResponseError("The LLM returned an invalid score: 'great'."), 502, "llm_error", "The LLM returned an invalid score: 'great'."),
         (RuntimeError("provider down"), 502, "review_failed", "RuntimeError: provider down"),
     ],
 )
@@ -468,7 +469,13 @@ def test_refine_item_rejects_invalid_conversation(messages: list[dict[str, str]]
     [
         (LLMConfigError("OPENROUTER_API_KEY is not set."), 503, "llm_config", "OPENROUTER_API_KEY is not set."),
         (RuleFileError("Invalid YAML in judge rules file."), 503, "rules_error", "Invalid YAML in judge rules file."),
-        (RefinementError("The LLM returned an invalid score: 'great'."), 502, "llm_error", "The LLM returned an invalid score: 'great'."),
+        (LLMResponseError("The LLM returned an invalid score: 'great'."), 502, "llm_error", "The LLM returned an invalid score: 'great'."),
+        (
+            RefinementError("Conversational refinement is not configured for this service."),
+            502,
+            "llm_error",
+            "Conversational refinement is not configured for this service.",
+        ),
         (RuntimeError("provider down"), 502, "review_failed", "RuntimeError: provider down"),
     ],
 )

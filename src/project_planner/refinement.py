@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol, cast
 
 import dspy
 
 from project_planner.judge_rules import DEFAULT_RULE_SET, JudgeRuleSet, render_instructions
+from project_planner.llm_response import LLMResponseError, coerce_bool, coerce_score, require_fields
 
 __all__ = [
     "ConversationMessage",
@@ -75,7 +76,7 @@ _MAX_READINESS_SCORE = 10
 
 
 class RefinementError(RuntimeError):
-    """Raised when the LLM returns an unusable refinement turn."""
+    """Raised when a refinement request is invalid or refinement is not configured."""
 
 
 @dataclass(frozen=True)
@@ -135,46 +136,13 @@ def format_conversation(messages: Sequence[ConversationMessage]) -> str:
     return "\n\n".join(f"{labels[message.role]}: {message.content.strip()}" for message in messages)
 
 
-def _field(prediction: object, name: str) -> object:
-    if isinstance(prediction, Mapping):
-        return prediction.get(name)
-    return getattr(prediction, name, None)
-
-
-def _coerce_bool(raw: object, *, field_name: str) -> bool:
-    if isinstance(raw, bool):
-        return raw
-    if isinstance(raw, str):
-        lowered = raw.strip().casefold()
-        if lowered in {"true", "yes", "1"}:
-            return True
-        if lowered in {"false", "no", "0"}:
-            return False
-    raise RefinementError(f"The LLM returned an invalid {field_name} value: {raw!r}.")
-
-
-def _coerce_score(raw: object) -> int:
-    if isinstance(raw, bool):
-        raise RefinementError(f"The LLM returned an invalid score: {raw!r}.")
-    if isinstance(raw, int):
-        score = raw
-    elif isinstance(raw, str):
-        try:
-            score = int(raw.strip())
-        except ValueError as exc:
-            raise RefinementError(f"The LLM returned an invalid score: {raw!r}.") from exc
-    else:
-        raise RefinementError(f"The LLM returned an invalid score: {raw!r}.")
-    return max(_MIN_READINESS_SCORE, min(_MAX_READINESS_SCORE, score))
-
-
 def _open_questions(raw: object) -> tuple[str, ...]:
     if isinstance(raw, str):
         candidates = raw.splitlines()
     elif isinstance(raw, (list, tuple)):
         candidates = [str(item) for item in raw]
     else:
-        raise RefinementError(f"The LLM returned an invalid open_questions value: {raw!r}.")
+        raise LLMResponseError(f"The LLM returned an invalid open_questions value: {raw!r}.")
     questions: list[str] = []
     for line in candidates:
         text = line.strip()
@@ -190,20 +158,21 @@ def _open_questions(raw: object) -> tuple[str, ...]:
 
 
 def _result_from_prediction(prediction: object) -> RefinementResult:
-    raw_reply = _field(prediction, "reply")
-    raw_score = _field(prediction, "score")
-    raw_ready = _field(prediction, "is_ready")
-    raw_questions = _field(prediction, "open_questions")
-    raw_suggestion = _field(prediction, "suggested_description")
-    if raw_reply is None or raw_score is None or raw_ready is None or raw_questions is None or raw_suggestion is None:
-        raise RefinementError("The LLM returned an incomplete refinement response.")
+    raw_reply, raw_score, raw_ready, raw_questions, raw_suggestion = require_fields(
+        prediction,
+        "reply",
+        "score",
+        "is_ready",
+        "open_questions",
+        "suggested_description",
+    )
     reply = str(raw_reply).strip()
     if not reply:
-        raise RefinementError("The LLM returned an empty refinement reply.")
-    is_ready = _coerce_bool(raw_ready, field_name="is_ready")
+        raise LLMResponseError("The LLM returned an empty refinement reply.")
+    is_ready = coerce_bool(raw_ready, field_name="is_ready")
     suggestion = str(raw_suggestion).strip()
     if is_ready and not suggestion:
-        raise RefinementError("The LLM marked the item ready without a proposed description.")
+        raise LLMResponseError("The LLM marked the item ready without a proposed description.")
     if not is_ready:
         # Never surface a premature rewrite while the interviewer is still clarifying intent.
         suggestion = ""
@@ -211,7 +180,7 @@ def _result_from_prediction(prediction: object) -> RefinementResult:
         message=reply,
         status=RefinementStatus(
             is_ready=is_ready,
-            score=_coerce_score(raw_score),
+            score=coerce_score(raw_score, minimum=_MIN_READINESS_SCORE, maximum=_MAX_READINESS_SCORE),
             open_questions=_open_questions(raw_questions),
             suggested_description=suggestion,
         ),

@@ -26,7 +26,8 @@ from project_planner.config import Settings, get_settings
 from project_planner.github import GitHubError, ProjectInfo, ProjectItem, project_client_from_settings
 from project_planner.judge_rules import JudgeRulesError, load_rule_set
 from project_planner.llm import LLMConfigError, build_lm, describe_llm
-from project_planner.quality import ItemQualityJudge, QualityAssessment, QualityReviewError
+from project_planner.llm_response import LLMResponseError
+from project_planner.quality import ItemQualityJudge, QualityAssessment
 from project_planner.refinement import ConversationMessage, ItemRefiner, RefinementError, RefinementResult
 from project_planner.service import BacklogService, ItemReview, ReviewReport
 from project_planner.web.serialization import (
@@ -53,7 +54,7 @@ _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
 ServiceFactory = Callable[[], BacklogService]
 _EventQueue = queue.Queue[tuple[str, dict[str, object]] | None]
-_EXPECTED_ERRORS = (GitHubError, JudgeRulesError, LLMConfigError, QualityReviewError, RefinementError)
+_EXPECTED_ERRORS = (GitHubError, JudgeRulesError, LLMConfigError, LLMResponseError, RefinementError)
 _SAME_ORIGIN_FETCH_SITES = frozenset({"same-origin", "none"})
 
 

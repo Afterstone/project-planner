@@ -9,6 +9,7 @@ import dspy
 import pytest
 
 from project_planner.judge_rules import JudgeRule, JudgeRuleSet, render_instructions
+from project_planner.llm_response import LLMResponseError
 from project_planner.refinement import (
     ConversationMessage,
     ItemRefiner,
@@ -155,7 +156,7 @@ def test_refiner_clamps_score(raw_score: object, expected: int) -> None:
 def test_refiner_rejects_invalid_predictions(prediction: object, match: str) -> None:
     refiner = ItemRefiner(predictor=_FakePredictor(prediction))
 
-    with pytest.raises(RefinementError, match=match):
+    with pytest.raises(LLMResponseError, match=match):
         refiner.refine(title="Item", description="Body", messages=_messages())
 
 
@@ -245,35 +246,3 @@ def test_refiner_uses_lm_context_when_lm_is_given(monkeypatch: pytest.MonkeyPatc
     assert result.status.score == 4
     assert contexts == [{"lm": lm}]
     assert predictor.calls == [{"title": "Item", "description": "Body", "conversation": format_conversation(_messages())}]
-
-
-@pytest.mark.parametrize(
-    ("raw_value", "expected"),
-    [
-        (True, True),
-        (False, False),
-        ("true", True),
-        (" TRUE ", True),
-        ("yes", True),
-        (" YES ", True),
-        ("1", True),
-        ("false", False),
-        (" FALSE ", False),
-        ("no", False),
-        (" No ", False),
-        ("0", False),
-    ],
-)
-def test_refiner_coerces_readiness_boolean_truth_table(raw_value: object, expected: bool) -> None:
-    prediction = dspy.Prediction(
-        reply="Reply",
-        score=5,
-        is_ready=raw_value,
-        open_questions="",
-        suggested_description="Proposed.",
-    )
-    refiner = ItemRefiner(predictor=_FakePredictor(prediction))
-
-    result = refiner.refine(title="Item", description="Body", messages=_messages())
-
-    assert result.status.is_ready is expected

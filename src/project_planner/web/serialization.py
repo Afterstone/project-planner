@@ -5,7 +5,8 @@ from __future__ import annotations
 from project_planner.github import PROJECT_ACCESS_HINT, GitHubAccessError, GitHubAuthError, GitHubError, ProjectField, ProjectInfo, ProjectItem
 from project_planner.judge_rules import JudgeRulesError
 from project_planner.llm import LLMConfigError
-from project_planner.quality import QualityAssessment, QualityReviewError
+from project_planner.llm_response import LLMResponseError
+from project_planner.quality import QualityAssessment
 from project_planner.refinement import RefinementError, RefinementResult
 from project_planner.service import ItemReview, ReviewReport
 
@@ -105,9 +106,7 @@ def _known_error_payload(exc: Exception) -> tuple[int, dict[str, object]] | None
     if isinstance(exc, (JudgeRulesError, LLMConfigError)):
         code = "rules_error" if isinstance(exc, JudgeRulesError) else "llm_config"
         return _HTTP_SERVICE_UNAVAILABLE, _error(code, str(exc))
-    if isinstance(exc, QualityReviewError):
-        return _HTTP_BAD_GATEWAY, _error("llm_error", str(exc))
-    if isinstance(exc, RefinementError):
+    if isinstance(exc, (LLMResponseError, RefinementError)):
         return _HTTP_BAD_GATEWAY, _error("llm_error", str(exc))
     return None
 
