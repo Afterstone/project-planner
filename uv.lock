@@ -326,6 +326,19 @@ wheels = [
 ]
 
 [[package]]
+name = "detect-secrets"
+version = "1.5.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyyaml" },
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/69/67/382a863fff94eae5a0cf05542179169a1c49a4c8784a9480621e2066ca7d/detect_secrets-1.5.0.tar.gz", hash = "sha256:6bb46dcc553c10df51475641bb30fd69d25645cc12339e46c824c1e0c388898a", size = 97351, upload-time = "2024-05-06T17:46:19.721Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4e/5e/4f5fe4b89fde1dc3ed0eb51bd4ce4c0bca406246673d370ea2ad0c58d747/detect_secrets-1.5.0-py3-none-any.whl", hash = "sha256:e24e7b9b5a35048c313e983f76c4bd09dad89f045ff059e354f9943bf45aa060", size = 120341, upload-time = "2024-05-06T17:46:16.628Z" },
+]
+
+[[package]]
 name = "diskcache"
 version = "5.6.4"
 source = { registry = "https://pypi.org/simple" }
@@ -572,6 +585,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/19/74/a633ee74eb36c44aa6d1095e7cc5569bebf04342ee146178e2d36600708b/jsonschema_specifications-2025.9.1.tar.gz", hash = "sha256:b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d", size = 32855, upload-time = "2025-09-08T01:34:59.186Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/41/45/1a4ed80516f02155c51f51e8cedb3c1902296743db0bbc66608a0db2814f/jsonschema_specifications-2025.9.1-py3-none-any.whl", hash = "sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe", size = 18437, upload-time = "2025-09-08T01:34:57.871Z" },
+]
+
+[[package]]
+name = "kingfisher-bin"
+version = "2.23.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/96/13/b69ca7ec3ab78b4bb8c89c7196919b5d52cccf2613cd91e8b2a5f5c7770a/kingfisher_bin-2.23.0-py3-none-macosx_10_9_x86_64.whl", hash = "sha256:2f63b0e2e66b453ff658369a5bdb7e406cc57d22e1af6142dee428a05e69d119", size = 21599006, upload-time = "2026-12-17T18:12:30.049Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/b8/ed160a7cd7db4e4fa6f7cb57447f321e0045c606eaa410c5d91d56036233/kingfisher_bin-2.23.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:f9397d60a1f6132d4a3f419416a6cf8c42f606f69f2c5ba59cbb738accf6a18c", size = 19217923, upload-time = "2026-12-17T18:12:33.464Z" },
+    { url = "https://files.pythonhosted.org/packages/27/24/48457f3d8354a0829ce5c0c3fb78dac3f0aa94e053cbb64cd3b23a693e40/kingfisher_bin-2.23.0-py3-none-manylinux_2_17_aarch64.musllinux_1_2_aarch64.whl", hash = "sha256:497e3df4d3934d035875c1b3cb6889f438b1c23fca24d65a9ecaf0e5e215cb3d", size = 21939385, upload-time = "2026-12-17T18:12:37.295Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/8a/565d8d01242ab4a573f94da090fe1f4121d781e9cbaf88e29628e1bee214/kingfisher_bin-2.23.0-py3-none-manylinux_2_17_x86_64.musllinux_1_2_x86_64.whl", hash = "sha256:ada7714ea4b33cb90fe2e4247145a896bfcf9d26b900acb984b0533cfedfe4bd", size = 23349090, upload-time = "2026-12-17T18:12:41.389Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/9a/356ab9eff481246d311db5d6c9731acfb795f03526df8a064b12cf31e4e2/kingfisher_bin-2.23.0-py3-none-win_amd64.whl", hash = "sha256:7401398bb71aabcf99fa784dbbc66bedea674398513ea9e919a98e357d63b777", size = 22885241, upload-time = "2026-12-17T18:12:45.127Z" },
+    { url = "https://files.pythonhosted.org/packages/93/29/503c06a7abee730766f12e495bfadb732e2939760d26cb799f1ac4f25243/kingfisher_bin-2.23.0-py3-none-win_arm64.whl", hash = "sha256:43e405764ffc5e7d379d61fecd0cb55a857a9a215a16436438bf6d2cbfeb715b", size = 20564241, upload-time = "2026-12-17T18:12:48.819Z" },
 ]
 
 [[package]]
@@ -835,8 +861,10 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "bandit" },
+    { name = "detect-secrets" },
     { name = "httpx2" },
     { name = "hypothesis" },
+    { name = "kingfisher-bin" },
     { name = "mutmut" },
     { name = "prek" },
     { name = "pytest" },
@@ -864,8 +892,10 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "bandit", specifier = ">=1.9.4" },
+    { name = "detect-secrets", specifier = ">=1.5.0" },
     { name = "httpx2", specifier = ">=2.18.1" },
     { name = "hypothesis", specifier = ">=6.177.1" },
+    { name = "kingfisher-bin", specifier = ">=2.23.0" },
     { name = "mutmut", specifier = ">=3.10.0" },
     { name = "prek", specifier = ">=0.6.1" },
     { name = "pytest", specifier = ">=9.2.0" },

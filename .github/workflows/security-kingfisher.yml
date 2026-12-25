@@ -1,0 +1,28 @@
+name: Security / kingfisher
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  kingfisher:
+    name: Security / kingfisher
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: $/.github/actions/setup-uv
+      - name: Scan for secrets
+        run: |-
+          mapfile -t files < <(git ls-files)
+          uv run --frozen kingfisher scan --pre-commit-files \
+            --config .github/config/kingfisher.yaml \
+            --no-validate --redact --quiet --no-update-check '' "${files[@]}"

@@ -42,6 +42,19 @@ repos:
         entry: uv run --frozen bandit -c pyproject.toml -r src -q
         language: system
         pass_filenames: false
+      - id: detect-secrets
+        name: detect-secrets
+        entry: uv run --frozen detect-secrets-hook --baseline .secrets.baseline
+        language: system
+        types: [file]
+      - id: kingfisher
+        name: kingfisher
+        entry: uv run --frozen kingfisher scan --pre-commit-files --config .github/config/kingfisher.yaml --no-validate --redact --quiet --no-update-check
+        language: system
+        args: ['']
+        pass_filenames: true
+        require_serial: true
+        types: [file]
       - id: pinact
         name: pinact
         entry: pinact run -c .github/config/pinact.yaml
