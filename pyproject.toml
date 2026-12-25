@@ -1,0 +1,75 @@
+[project]
+name = "project-planner"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "afterstone", email = "invisiblex@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "dspy>=3.5.0",
+]
+
+[project.scripts]
+project-planner = "project_planner:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "bandit>=1.9.4",
+    "hypothesis>=6.177.1",
+    "mutmut>=3.10.0",
+    "prek>=0.6.1",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.9.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+]
+
+[tool.uv]
+exclude-newer = "1 week"
+required-environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
+[tool.ruff]
+line-length = 160
+target-version = "py314"
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "B",    # Bugbear
+    "I",    # isort
+    "C90",  # McCabe complexity
+    "PERF", # Performance
+    "PL",   # pylint
+    "RUF",  # Ruff-specific rules
+    "ANN",  # type annotations
+]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"{tests,docs,tools}/*" = [
+    "PLR2004",  # magic-value-comparison (PLR2004)
+]
+
+[tool.ruff.format]
+
+[tool.bandit.assert_used]
+skips = ["*_test.py", "*test_*.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = [
+    "--cov=project_planner",
+    "--cov-report=term-missing",
+]
