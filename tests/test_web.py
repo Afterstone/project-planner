@@ -636,6 +636,43 @@ def test_board_loads_without_llm_credentials_and_review_reports_missing_config(m
     assert "OPENROUTER_API_KEY" in review.json()["error"]["message"]
 
 
+def test_default_service_factory_uses_configured_owner_and_board(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _settings(github_project_token="ghp_example", github_project_owner="OtherOwner", github_project_number=42)
+    item = _item("1", "A good item", "Backlog")
+    calls: list[tuple[str, int]] = []
+    built_with: list[Settings | None] = []
+
+    class _RecordingProjectClient:
+        def get_project(self, owner: str, number: int) -> ProjectInfo:
+            calls.append((owner, number))
+            return _project()
+
+        def get_project_items(
+            self,
+            owner: str,
+            number: int,
+            *,
+            page_size: int = 100,
+            status_field: str = "Status",
+        ) -> tuple[ProjectItem, ...]:
+            calls.append((owner, number))
+            return (item,)
+
+    def _fake_project_client(settings_arg: Settings | None = None) -> _RecordingProjectClient:
+        built_with.append(settings_arg)
+        return _RecordingProjectClient()
+
+    monkeypatch.setattr(web_app, "project_client_from_settings", _fake_project_client)
+    client = TestClient(create_app(settings=settings))
+
+    response = client.get("/api/board")
+
+    assert response.status_code == 200
+    assert built_with == [settings]
+    assert calls == [("OtherOwner", 42), ("OtherOwner", 42)]
+    assert [entry["id"] for entry in response.json()["items"]] == ["1"]
+
+
 def test_default_service_factory_reports_missing_project_token() -> None:
     response = TestClient(create_app(settings=_settings(github_project_token=None))).get("/api/board")
 

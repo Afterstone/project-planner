@@ -226,6 +226,48 @@ def test_service_from_settings_builds_lm_judge_when_not_injected(monkeypatch: py
     assert service.number == 11
 
 
+def test_service_from_settings_wires_configured_lm_and_judge_into_reviews(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = Settings(
+        _env_file=None,
+        github_project_token="ghp_example",
+        github_project_owner="OtherOwner",
+        github_project_number=42,
+        llm_provider="lmstudio",
+        lmstudio_model="qwen/qwen3-8b",
+    )
+    fake_client = _FakeProjectClient(_project(), [])
+    sentinel_lm = object()
+    built_settings: list[Settings] = []
+    captured: dict[str, object] = {}
+
+    class _RecordingJudge:
+        def __init__(self, *, lm: object, rules: object) -> None:
+            captured["lm"] = lm
+            captured["rules"] = rules
+
+        def judge(self, *, title: str, description: str) -> QualityAssessment:
+            captured["judge_call"] = {"title": title, "description": description}
+            return QualityAssessment(is_well_written=True, score=5, feedback="Clear.", suggested_description="")
+
+    def _fake_build_lm(settings_arg: Settings) -> object:
+        built_settings.append(settings_arg)
+        return sentinel_lm
+
+    monkeypatch.setattr("project_planner.service.project_client_from_settings", lambda settings: fake_client)
+    monkeypatch.setattr("project_planner.service.build_lm", _fake_build_lm)
+    monkeypatch.setattr("project_planner.service.ItemQualityJudge", _RecordingJudge)
+
+    service = service_from_settings(settings)
+    item = _item("7", "A good item", "Backlog", body="Body text")
+    review = service.review_item(item)
+
+    assert built_settings == [settings]
+    assert captured["lm"] is sentinel_lm
+    assert captured["judge_call"] == {"title": "A good item", "description": "Body text"}
+    assert review.item == item
+    assert review.assessment.is_well_written is True
+
+
 def test_service_from_settings_passes_loaded_rules_to_the_judge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rules_file = tmp_path / "rules.yaml"
     rules_file.write_text(

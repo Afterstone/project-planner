@@ -140,6 +140,13 @@ def test_get_project_items_reads_every_page_and_item_description() -> None:
     assert first_variables == {"owner": "Afterstone", "number": 11, "cursor": None, "pageSize": 100}
     assert second_variables == {"owner": "Afterstone", "number": 11, "cursor": "cursor-1", "pageSize": 100}
 
+    for call in session.post_calls:
+        payload = cast("dict[str, object]", call["json"])
+        query = payload["query"]
+        assert isinstance(query, str)
+        assert "items(first: $pageSize" in query
+        assert "ProjectItemFields" in query
+
 
 def test_get_project_items_uses_configured_page_size_and_status_field() -> None:
     session = _FakeSession(_FakeResponse(200, _page([_issue_node(status="Ready", field_name="Stage")])))
