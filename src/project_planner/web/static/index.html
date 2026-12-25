@@ -99,10 +99,105 @@
 
   <footer class="site-footer">
     <div class="shell">
-      <p>Reviews run on the configured LLM. Results are stored only in this browser and are discarded when an item's title or description changes. This page never writes to GitHub.</p>
+      <p>Reviews and refinement conversations run on the configured LLM. Results are stored only in this browser and are discarded when an item's title or description changes. This page never writes to GitHub.</p>
     </div>
   </footer>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <div id="refine-modal" class="modal-backdrop" hidden>
+    <div
+      id="refine-dialog"
+      class="refine-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="refine-title"
+      tabindex="-1"
+    >
+      <header class="refine-header">
+        <div class="refine-heading">
+          <p class="eyebrow">Issue refinement</p>
+          <h2 id="refine-title">Issue refinement</h2>
+          <div class="refine-meta" id="refine-meta"></div>
+        </div>
+        <button class="icon-button" type="button" data-action="close-refine" aria-label="Close refinement panel">×</button>
+      </header>
+      <div class="refine-case-status" id="refine-case-status" aria-live="polite"></div>
+      <nav class="refine-tabs" id="refine-tabs" role="tablist" aria-label="Refinement views">
+        <button
+          class="refine-tab is-active"
+          type="button"
+          role="tab"
+          id="refine-tab-conversation"
+          data-action="refine-tab"
+          data-tab="conversation"
+          aria-controls="refine-panel-conversation"
+          aria-selected="true"
+        >Conversation</button>
+        <button
+          class="refine-tab"
+          type="button"
+          role="tab"
+          id="refine-tab-questions"
+          data-action="refine-tab"
+          data-tab="questions"
+          aria-controls="refine-panel-questions"
+          aria-selected="false"
+        >Questions <span class="refine-tab-badge" id="refine-questions-badge" hidden></span></button>
+        <button
+          class="refine-tab"
+          type="button"
+          role="tab"
+          id="refine-tab-proposal"
+          data-action="refine-tab"
+          data-tab="proposal"
+          aria-controls="refine-panel-proposal"
+          aria-selected="false"
+        >Proposed description <span class="refine-tab-badge refine-tab-badge-ready" id="refine-proposal-badge" hidden>Ready</span></button>
+      </nav>
+      <div class="refine-panels">
+        <section
+          id="refine-panel-conversation"
+          class="refine-panel refine-conversation"
+          role="tabpanel"
+          aria-labelledby="refine-tab-conversation"
+        >
+          <div id="refine-messages" class="refine-messages" aria-live="polite"></div>
+          <div id="refine-error" class="refine-error" role="alert" hidden></div>
+          <form id="refine-form" class="refine-composer">
+            <label class="visually-hidden" for="refine-input">Message the refinement assistant</label>
+            <textarea
+              id="refine-input"
+              rows="3"
+              placeholder="Answer a question or describe what to change…"
+              autocomplete="off"
+            ></textarea>
+            <div class="refine-composer-footer">
+              <span class="refine-hint">Enter to send · Shift+Enter for a new line</span>
+              <button id="refine-send" class="button button-primary button-small" type="submit">Send</button>
+            </div>
+          </form>
+        </section>
+        <section
+          id="refine-panel-questions"
+          class="refine-panel"
+          role="tabpanel"
+          aria-labelledby="refine-tab-questions"
+          hidden
+        >
+          <div id="refine-questions" class="refine-panel-scroll"></div>
+        </section>
+        <section
+          id="refine-panel-proposal"
+          class="refine-panel"
+          role="tabpanel"
+          aria-labelledby="refine-tab-proposal"
+          hidden
+        >
+          <div id="refine-proposal" class="refine-panel-scroll"></div>
+        </section>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

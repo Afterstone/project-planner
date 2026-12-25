@@ -6,7 +6,7 @@ directly. It returns structured dataclasses and performs no presentation itself.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -22,12 +22,14 @@ from project_planner.github import (
 from project_planner.judge_rules import load_rule_set
 from project_planner.llm import build_lm
 from project_planner.quality import ItemQualityJudge, QualityAssessment
+from project_planner.refinement import ConversationMessage, RefinementError, RefinementResult
 
 __all__ = [
     "BacklogService",
     "ItemReview",
     "ProjectClient",
     "QualityJudge",
+    "RefinementAssistant",
     "ReviewReport",
     "service_from_settings",
 ]
@@ -52,6 +54,18 @@ class QualityJudge(Protocol):
     """Quality check the service depends on."""
 
     def judge(self, *, title: str, description: str) -> QualityAssessment: ...
+
+
+class RefinementAssistant(Protocol):
+    """Conversational refinement helper the service depends on."""
+
+    def refine(
+        self,
+        *,
+        title: str,
+        description: str,
+        messages: Sequence[ConversationMessage],
+    ) -> RefinementResult: ...
 
 
 @dataclass(frozen=True)
@@ -87,7 +101,7 @@ class BacklogService:
     :meth:`review_backlog`, then render the returned dataclasses however they like.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - constructor collects the collaborators and board settings
         self,
         project_client: ProjectClient,
         judge: QualityJudge,
@@ -95,12 +109,14 @@ class BacklogService:
         owner: str,
         number: int,
         columns: Iterable[str] = REVIEW_COLUMNS,
+        refiner: RefinementAssistant | None = None,
     ) -> None:
         self._project_client = project_client
         self._judge = judge
         self._owner = owner
         self._number = number
         self._columns = tuple(columns)
+        self._refiner = refiner
 
     @property
     def owner(self) -> str:
@@ -127,6 +143,12 @@ class BacklogService:
         """Review a single item's title and text description."""
         assessment = self._judge.judge(title=item.title, description=item.body)
         return ItemReview(item=item, assessment=assessment)
+
+    def refine_item(self, item: ProjectItem, messages: Sequence[ConversationMessage]) -> RefinementResult:
+        """Continue a refinement conversation about a single item."""
+        if self._refiner is None:
+            raise RefinementError("Conversational refinement is not configured for this service.")
+        return self._refiner.refine(title=item.title, description=item.body, messages=messages)
 
     def review_backlog(
         self,

@@ -6,6 +6,7 @@ from project_planner.github import PROJECT_ACCESS_HINT, GitHubAccessError, GitHu
 from project_planner.judge_rules import JudgeRulesError
 from project_planner.llm import LLMConfigError
 from project_planner.quality import QualityAssessment, QualityReviewError
+from project_planner.refinement import RefinementError, RefinementResult
 from project_planner.service import ItemReview, ReviewReport
 
 __all__ = [
@@ -13,6 +14,7 @@ __all__ = [
     "serialize_assessment",
     "serialize_item",
     "serialize_project",
+    "serialize_refinement",
     "serialize_report_summary",
     "serialize_review",
 ]
@@ -65,6 +67,18 @@ def serialize_review(review: ItemReview) -> dict[str, object]:
     return {"item": serialize_item(review.item), "assessment": serialize_assessment(review.assessment)}
 
 
+def serialize_refinement(result: RefinementResult) -> dict[str, object]:
+    return {
+        "message": {"role": "assistant", "content": result.message},
+        "status": {
+            "is_ready": result.status.is_ready,
+            "score": result.status.score,
+            "open_questions": list(result.status.open_questions),
+            "suggested_description": result.status.suggested_description,
+        },
+    }
+
+
 def serialize_report_summary(report: ReviewReport) -> dict[str, object]:
     return {
         "project": serialize_project(report.project),
@@ -92,6 +106,8 @@ def _known_error_payload(exc: Exception) -> tuple[int, dict[str, object]] | None
         code = "rules_error" if isinstance(exc, JudgeRulesError) else "llm_config"
         return _HTTP_SERVICE_UNAVAILABLE, _error(code, str(exc))
     if isinstance(exc, QualityReviewError):
+        return _HTTP_BAD_GATEWAY, _error("llm_error", str(exc))
+    if isinstance(exc, RefinementError):
         return _HTTP_BAD_GATEWAY, _error("llm_error", str(exc))
     return None
 

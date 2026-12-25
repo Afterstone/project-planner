@@ -1,12 +1,19 @@
 "use strict";
 
 const STORAGE_KEY = "project-planner.reviews.v1";
+const REFINE_STORAGE_KEY = "project-planner.refinements.v1";
+
+function cleanHint(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  return trimmed === "null" || trimmed === "undefined" ? "" : trimmed;
+}
 
 class ApiError extends Error {
   constructor(message, hint, code, status) {
     super(message);
     this.name = "ApiError";
-    this.hint = hint || "";
+    this.hint = cleanHint(hint);
     this.code = code || "error";
     this.status = status || 0;
   }
@@ -19,6 +26,9 @@ const state = {
   items: [],
   reviews: new Map(),
   reviewingIds: new Set(),
+  refinements: new Map(),
+  refiningIds: new Set(),
+  refine: { activeId: null, error: null, returnFocus: null, tab: "conversation" },
   expandedIds: new Set(),
   filters: { query: "", status: "all", verdict: "all", sort: "board" },
   stream: null,
@@ -72,6 +82,40 @@ function isValidAssessment(value) {
     typeof value.score === "number" &&
     typeof value.feedback === "string" &&
     typeof value.suggested_description === "string"
+  );
+}
+
+function isValidRefinementStatus(value) {
+  return (
+    Boolean(value) &&
+    typeof value === "object" &&
+    typeof value.is_ready === "boolean" &&
+    typeof value.score === "number" &&
+    Array.isArray(value.open_questions) &&
+    value.open_questions.every((question) => typeof question === "string") &&
+    typeof value.suggested_description === "string"
+  );
+}
+
+function isValidRefinementMessage(value) {
+  return (
+    Boolean(value) &&
+    typeof value === "object" &&
+    (value.role === "user" || value.role === "assistant") &&
+    typeof value.content === "string" &&
+    value.content.trim().length > 0
+  );
+}
+
+function isValidRefinement(value) {
+  return (
+    Boolean(value) &&
+    typeof value === "object" &&
+    Array.isArray(value.messages) &&
+    value.messages.every(isValidRefinementMessage) &&
+    (value.status === null || isValidRefinementStatus(value.status)) &&
+    (value.answered_questions === undefined ||
+      (Array.isArray(value.answered_questions) && value.answered_questions.every((question) => typeof question === "string")))
   );
 }
 
@@ -138,6 +182,35 @@ function persistReviews() {
   }
 }
 
+function readStoredRefinements() {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(REFINE_STORAGE_KEY) || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistRefinements() {
+  const payload = {};
+  for (const item of state.items) {
+    const refinement = state.refinements.get(item.id);
+    if (refinement) {
+      payload[item.id] = {
+        signature: itemSignature(item),
+        messages: refinement.messages.map(({ role, content }) => ({ role, content })),
+        status: refinement.status,
+        answered_questions: [...(refinement.answered_questions || [])],
+      };
+    }
+  }
+  try {
+    window.localStorage.setItem(REFINE_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Storage may be unavailable (private mode, quota); conversations still live in memory.
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Data loading                                                        */
 /* ------------------------------------------------------------------ */
@@ -177,11 +250,40 @@ function applyBoard(board) {
   }
   state.reviews = nextReviews;
 
+  const storedRefinements = readStoredRefinements();
+  const nextRefinements = new Map();
+  for (const item of state.items) {
+    const signature = itemSignature(item);
+    let refinement = null;
+    const previous = state.refinements.get(item.id);
+    if (previous && previous.signature === signature) {
+      refinement = previous;
+    } else {
+      const entry = storedRefinements[item.id];
+      if (entry && entry.signature === signature && isValidRefinement(entry)) {
+        refinement = {
+          signature,
+          messages: entry.messages.map(({ role, content }) => ({ role, content })),
+          status: entry.status,
+          answered_questions: Array.isArray(entry.answered_questions)
+            ? entry.answered_questions.filter((question) => typeof question === "string")
+            : [],
+        };
+      }
+    }
+    if (refinement) nextRefinements.set(item.id, refinement);
+  }
+  state.refinements = nextRefinements;
+
   const itemIds = new Set(state.items.map((item) => item.id));
   state.expandedIds = new Set([...state.expandedIds].filter((id) => itemIds.has(id)));
+  if (state.refine.activeId && !itemIds.has(state.refine.activeId)) {
+    closeRefinement({ restoreFocus: false });
+  }
 
   populateStatusFilter();
   persistReviews();
+  persistRefinements();
 }
 
 async function loadBoard() {
@@ -371,6 +473,7 @@ function renderAll() {
   renderList();
   updateControls();
   updateProgress();
+  if (state.refine.activeId) renderRefineModal();
 }
 
 function renderConfigChips() {
@@ -541,6 +644,7 @@ function statusPill(status) {
 
 function renderItemCard(item) {
   const review = state.reviews.get(item.id);
+  const refinement = state.refinements.get(item.id);
   const isReviewing = state.reviewingIds.has(item.id);
   const tone = review ? (review.is_well_written ? " is-good" : " is-needs-work") : "";
   const card = el("article", {
@@ -549,17 +653,22 @@ function renderItemCard(item) {
   });
 
   const titleText = String(item.title || "").trim() || "(untitled)";
-  const itemUrl = safeHttpUrl(item.url);
-  const titleNode = itemUrl
-    ? el("a", { href: itemUrl, target: "_blank", rel: "noopener noreferrer", text: titleText })
-    : document.createTextNode(titleText);
+  const titleNode = el("button", {
+    class: "item-title-button",
+    type: "button",
+    dataset: { action: "refine", id: item.id },
+    "aria-haspopup": "dialog",
+    text: titleText,
+  });
 
+  const refineChip = refinement && refinement.messages.length > 1 ? refinementStatusChip(refinement) : null;
   const identity = el(
     "div",
     { class: "item-identity" },
     statusPill(item.status),
     el("span", { class: "item-number", text: typeof item.number === "number" ? `#${item.number}` : "draft" }),
     item.repository ? el("span", { class: "item-repo", text: String(item.repository) }) : null,
+    refineChip,
     el("h3", { class: "item-title" }, titleNode),
   );
 
@@ -569,6 +678,14 @@ function renderItemCard(item) {
         text: `${review.score}/5 · ${review.is_well_written ? "Well written" : "Needs work"}`,
       })
     : el("span", { class: "badge badge-neutral", text: "Not reviewed" });
+
+  const refineButton = el("button", {
+    class: "button button-small button-ghost",
+    type: "button",
+    dataset: { action: "refine", id: item.id },
+    "aria-haspopup": "dialog",
+    text: refinement && refinement.messages.length > 1 ? "Continue refinement" : "Refine",
+  });
 
   const reviewButton = el(
     "button",
@@ -582,7 +699,7 @@ function renderItemCard(item) {
     isReviewing ? "Reviewing…" : review ? "Review again" : "Review",
   );
 
-  card.append(el("div", { class: "item-header" }, identity, el("div", { class: "item-actions" }, badge, reviewButton)));
+  card.append(el("div", { class: "item-header" }, identity, el("div", { class: "item-actions" }, badge, refineButton, reviewButton)));
 
   const bodyText = typeof item.body === "string" && item.body.trim() ? item.body : "";
   const expanded = state.expandedIds.has(item.id);
@@ -768,6 +885,641 @@ function showToast(message, tone = "info") {
 }
 
 /* ------------------------------------------------------------------ */
+/* Refinement panel                                                    */
+/* ------------------------------------------------------------------ */
+
+function refinementStage(status) {
+  if (!status) return { key: "not-started", label: "Not started", tone: "neutral" };
+  if (status.is_ready) return { key: "ready", label: "Ready", tone: "good" };
+  if (Number(status.score) >= 3) return { key: "refining", label: "Needs polish", tone: "warn" };
+  return { key: "clarifying", label: "Needs details", tone: "bad" };
+}
+
+function refinementStatusChip(refinement) {
+  const stage = refinementStage(refinement.status);
+  const score = refinement.status ? ` · ${Math.max(1, Math.min(5, Number(refinement.status.score) || 1))}/5` : "";
+  return el("span", {
+    class: `refine-chip refine-chip-${stage.tone}`,
+    text: `Refinement: ${stage.label}${score}`,
+  });
+}
+
+function ensureRefinement(item) {
+  let refinement = state.refinements.get(item.id);
+  if (refinement) return refinement;
+
+  const review = state.reviews.get(item.id);
+  const status = review
+    ? {
+        is_ready: review.is_well_written,
+        score: Number(review.score) || 1,
+        open_questions: [],
+        suggested_description: "",
+      }
+    : null;
+
+  refinement = {
+    signature: itemSignature(item),
+    messages: [],
+    status,
+    answered_questions: [],
+  };
+  state.refinements.set(item.id, refinement);
+  persistRefinements();
+  return refinement;
+}
+
+function openRefinement(id, trigger) {
+  const item = state.items.find((candidate) => candidate.id === id);
+  if (!item) return;
+  const refinement = ensureRefinement(item);
+  state.refine.activeId = id;
+  state.refine.error = null;
+  state.refine.tab = "conversation";
+  state.refine.returnFocus = trigger instanceof HTMLElement ? trigger : document.activeElement;
+  els.refineInput.value = "";
+  els.refineModal.hidden = false;
+  document.body.classList.add("modal-open");
+  renderRefineModal();
+  renderList();
+  if (refinement.messages.length === 0) startRefinementConversation(id);
+  window.requestAnimationFrame(() => {
+    if (state.refine.activeId !== id) return;
+    if (!els.refineInput.disabled) els.refineInput.focus();
+    else els.refineDialog.focus();
+  });
+}
+
+function closeRefinement({ restoreFocus = true } = {}) {
+  if (!state.refine.activeId) return;
+  const returnFocus = state.refine.returnFocus;
+  state.refine.activeId = null;
+  state.refine.error = null;
+  state.refine.returnFocus = null;
+  state.refine.tab = "conversation";
+  els.refineModal.hidden = true;
+  document.body.classList.remove("modal-open");
+  if (restoreFocus && returnFocus instanceof HTMLElement && returnFocus.isConnected) returnFocus.focus();
+}
+
+function renderRefineModal() {
+  const id = state.refine.activeId;
+  const item = id ? state.items.find((candidate) => candidate.id === id) : null;
+  if (!item) {
+    closeRefinement({ restoreFocus: false });
+    return;
+  }
+  const refinement = ensureRefinement(item);
+  const pending = state.refiningIds.has(item.id);
+
+  els.refineModal.hidden = false;
+  document.body.classList.add("modal-open");
+
+  const titleText = String(item.title || "").trim() || "(untitled)";
+  const itemUrl = safeHttpUrl(item.url);
+  els.refineTitle.replaceChildren(
+    itemUrl ? el("a", { href: itemUrl, target: "_blank", rel: "noopener noreferrer", text: titleText }) : document.createTextNode(titleText),
+  );
+  els.refineMeta.replaceChildren(
+    statusPill(item.status),
+    el("span", { class: "item-number", text: typeof item.number === "number" ? `#${item.number}` : "draft" }),
+    item.repository ? el("span", { class: "item-repo", text: String(item.repository) }) : null,
+    itemUrl ? el("a", { class: "refine-github-link", href: itemUrl, target: "_blank", rel: "noopener noreferrer", text: "Open on GitHub ↗" }) : null,
+  );
+
+  renderRefineCaseStatus(refinement);
+  renderRefineTabs(refinement);
+  renderRefineMessages(item, refinement, pending);
+  renderRefineError();
+  renderRefineQuestions(refinement);
+  renderRefineProposal(item, refinement);
+  updateRefineControls();
+}
+
+function renderRefineMessages(item, refinement, pending) {
+  const nodes = [];
+  for (const message of refinement.messages) {
+    const role = message.role === "user" ? "user" : "assistant";
+    nodes.push(
+      el(
+        "div",
+        { class: `refine-message is-${role}` },
+        el("span", { class: "refine-message-role", text: role === "user" ? "You" : "Assistant" }),
+        el("div", { class: "refine-message-bubble", text: message.content }),
+      ),
+    );
+  }
+  if (pending) {
+    const pendingText =
+      refinement.messages.length === 0
+        ? "Reading the issue and summarizing what I understand…"
+        : "Thinking about the issue…";
+    nodes.push(
+      el(
+        "div",
+        { class: "refine-message is-assistant is-pending" },
+        el("span", { class: "refine-message-role", text: "Assistant" }),
+        el(
+          "div",
+          { class: "refine-message-bubble" },
+          el("span", { class: "spinner", "aria-hidden": "true" }),
+          el("span", { text: pendingText }),
+        ),
+      ),
+    );
+  }
+  els.refineMessages.replaceChildren(...nodes);
+  els.refineMessages.scrollTop = els.refineMessages.scrollHeight;
+}
+
+function renderRefineError() {
+  const error = state.refine.error;
+  if (!error) {
+    els.refineError.hidden = true;
+    els.refineError.replaceChildren();
+    return;
+  }
+  const activeRefinement = state.refinements.get(state.refine.activeId);
+  const canRetryStart = Boolean(activeRefinement && activeRefinement.messages.length === 0);
+  const hint = cleanHint(error.hint);
+  els.refineError.hidden = false;
+  els.refineError.replaceChildren(
+    el("strong", { text: error.title || "Could not send that message." }),
+    el("span", { text: error.message || "The refinement assistant did not respond." }),
+    hint ? el("span", { class: "refine-error-hint", text: hint }) : null,
+    canRetryStart
+      ? el(
+          "button",
+          { class: "button button-small button-ghost", type: "button", dataset: { action: "retry-refine-start" } },
+          "Try starting again",
+        )
+      : null,
+  );
+}
+
+function refinementQuestions(refinement) {
+  const status = refinement.status;
+  if (!status || !Array.isArray(status.open_questions)) return [];
+  return status.open_questions.map((question) => String(question).trim()).filter(Boolean);
+}
+
+function renderRefineCaseStatus(refinement) {
+  const status = refinement.status;
+  const stage = refinementStage(status);
+  const score = status ? Math.max(1, Math.min(5, Number(status.score) || 1)) : null;
+  const summaries = {
+    "not-started": "Send a message to begin; the assistant will clarify before drafting anything.",
+    clarifying: "The assistant is asking clarifying questions before it writes any proposal.",
+    refining: "Some decisions are settled, but the assistant is still clarifying intent.",
+    ready: "The frontier is settled; confirm the shared understanding and proposed description.",
+  };
+
+  els.refineCaseStatus.className = `refine-case-status tone-${stage.tone}`;
+  els.refineCaseStatus.replaceChildren(
+    el("span", { class: "refine-case-label", text: "Case status" }),
+    el("span", { class: `refine-stage refine-stage-${stage.tone}`, text: stage.label }),
+    el(
+      "span",
+      { class: "refine-case-score" },
+      score !== null ? scoreMeter(score) : null,
+      el("span", { class: "score-text", text: score !== null ? `Readiness ${score}/5` : "Not scored yet" }),
+    ),
+    el("span", { class: "refine-status-summary", text: summaries[stage.key] }),
+    el("span", { class: "refine-turn-count", text: formatCount(refinement.messages.length, "message") }),
+  );
+}
+
+function renderRefineTabs(refinement) {
+  const questions = refinementQuestions(refinement);
+  const answered = new Set(refinement.answered_questions || []);
+  const remaining = questions.filter((question) => !answered.has(question)).length;
+  const tab = ["conversation", "questions", "proposal"].includes(state.refine.tab) ? state.refine.tab : "conversation";
+  state.refine.tab = tab;
+
+  for (const button of els.refineTabs.querySelectorAll('[role="tab"]')) {
+    const isActive = button.dataset.tab === tab;
+    button.classList.toggle("is-active", isActive);
+    button.setAttribute("aria-selected", isActive ? "true" : "false");
+    button.tabIndex = isActive ? 0 : -1;
+    const panel = document.getElementById(button.getAttribute("aria-controls") || "");
+    if (panel) panel.hidden = !isActive;
+  }
+
+  els.refineQuestionsBadge.hidden = questions.length === 0;
+  els.refineQuestionsBadge.textContent = questions.length > 0 ? String(remaining) : "";
+  els.refineQuestionsBadge.classList.toggle("is-done", questions.length > 0 && remaining === 0);
+  els.refineQuestionsBadge.title = questions.length > 0 ? `${remaining} unanswered of ${questions.length}` : "";
+
+  const hasProposal =
+    Boolean(refinement.status) &&
+    typeof refinement.status.suggested_description === "string" &&
+    refinement.status.suggested_description.trim().length > 0;
+  els.refineProposalBadge.hidden = !hasProposal;
+}
+
+function setRefineTab(tab) {
+  if (!["conversation", "questions", "proposal"].includes(tab)) return;
+  state.refine.tab = tab;
+  renderRefineModal();
+  const button = els.refineTabs.querySelector(`[role="tab"][data-tab="${tab}"]`);
+  if (button) button.focus();
+}
+
+function renderRefineQuestions(refinement) {
+  const status = refinement.status;
+  const questions = refinementQuestions(refinement);
+  const answered = new Set(refinement.answered_questions || []);
+  const answeredCount = questions.filter((question) => answered.has(question)).length;
+
+  const nodes = [
+    el(
+      "div",
+      { class: "refine-panel-head" },
+      el(
+        "div",
+        {},
+        el("h3", { text: "Open questions" }),
+        el("p", {
+          class: "refine-panel-subtitle",
+          text: "Tick a question when it has been answered. Ticked questions are struck through; the assistant removes them once it has incorporated your answer.",
+        }),
+      ),
+      questions.length > 0
+        ? el("span", { class: "refine-panel-meta", text: `${answeredCount} of ${questions.length} answered` })
+        : null,
+    ),
+  ];
+
+  if (questions.length === 0) {
+    const starting = refinement.messages.length === 0 && state.refiningIds.has(state.refine.activeId);
+    let title = "No questions yet";
+    let message = "The assistant will summarize the issue and ask the first round of clarifying questions.";
+    let actionLabel = "Go to conversation";
+    let actionTab = "conversation";
+    if (starting) {
+      title = "Summarizing the issue";
+      message = "The assistant is reading the issue and summarizing what it understands about the task in its current state before asking questions.";
+      actionLabel = null;
+    } else if (status && status.is_ready) {
+      title = "No open questions";
+      message = "The frontier is settled. Open the proposed description to review and confirm it.";
+      actionLabel = "View proposed description";
+      actionTab = "proposal";
+    } else if (status) {
+      title = "No questions listed for this round";
+      message = "Continue the conversation so the assistant can clarify the remaining decisions.";
+    }
+    nodes.push(
+      el(
+        "div",
+        { class: "refine-panel-empty" },
+        el("h4", { text: title }),
+        el("p", { text: message }),
+        actionLabel
+          ? el("button", {
+              class: "button button-small button-ghost",
+              type: "button",
+              dataset: { action: "refine-tab", tab: actionTab },
+              text: actionLabel,
+            })
+          : null,
+      ),
+    );
+  } else {
+    nodes.push(
+      el(
+        "ul",
+        { class: "question-checklist" },
+        questions.map((question, index) => {
+          const isAnswered = answered.has(question);
+          return el(
+            "li",
+            {},
+            el(
+              "button",
+              {
+                class: `question-item${isAnswered ? " is-answered" : ""}`,
+                type: "button",
+                role: "checkbox",
+                "aria-checked": isAnswered ? "true" : "false",
+                dataset: { action: "toggle-question", index: String(index) },
+              },
+              el("span", { class: "question-check", "aria-hidden": "true", text: isAnswered ? "✓" : "" }),
+              el("span", { class: "question-text", text: question }),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+  els.refineQuestions.replaceChildren(...nodes);
+}
+
+function renderRefineProposal(item, refinement) {
+  const status = refinement.status;
+  const suggestion = status && typeof status.suggested_description === "string" ? status.suggested_description.trim() : "";
+  const questions = refinementQuestions(refinement);
+  const nodes = [
+    el(
+      "div",
+      { class: "refine-panel-head" },
+      el(
+        "div",
+        {},
+        el("h3", { text: "Proposed description" }),
+        el("p", {
+          class: "refine-panel-subtitle",
+          text: "The assistant writes this only after the clarifying questions are settled. Review it and confirm the shared understanding.",
+        }),
+      ),
+      suggestion
+        ? el(
+            "button",
+            { class: "button button-small button-ghost", type: "button", dataset: { action: "copy-proposed" } },
+            "Copy",
+          )
+        : null,
+    ),
+  ];
+
+  if (suggestion) {
+    nodes.push(el("pre", { class: "suggestion-text refine-proposal-text", text: suggestion }));
+  } else {
+    const starting = refinement.messages.length === 0 && state.refiningIds.has(state.refine.activeId);
+    const statusReady = Boolean(status && status.is_ready);
+    let emptyMessage = "Answer the open questions in the conversation first. The assistant will not guess at what you mean or draft a rewrite early.";
+    if (starting) {
+      emptyMessage = "The assistant is still summarizing the issue. A proposal will only appear after the clarifying questions are settled.";
+    } else if (statusReady) {
+      emptyMessage = "No rewritten description has been returned yet. Ask the assistant in the conversation to write out the agreed text.";
+    }
+    nodes.push(
+      el(
+        "div",
+        { class: "refine-panel-empty" },
+        el("h4", { text: "No proposal yet" }),
+        el("p", { text: emptyMessage }),
+        starting
+          ? null
+          : questions.length > 0
+            ? el("button", {
+                class: "button button-small button-ghost",
+                type: "button",
+                dataset: { action: "refine-tab", tab: "questions" },
+                text: `View open questions (${questions.length})`,
+              })
+            : el("button", {
+                class: "button button-small button-ghost",
+                type: "button",
+                dataset: { action: "refine-tab", tab: "conversation" },
+                text: "Go to conversation",
+              }),
+      ),
+    );
+  }
+
+  const body = typeof item.body === "string" && item.body.trim() ? item.body : "";
+  nodes.push(
+    el(
+      "section",
+      { class: "refine-original" },
+      el("h4", { text: "Original description" }),
+      el("p", { class: `refine-original-text${body ? "" : " is-empty"}`, text: body || "No description provided." }),
+    ),
+  );
+  els.refineProposal.replaceChildren(...nodes);
+}
+
+function toggleQuestion(index) {
+  const refinement = state.refinements.get(state.refine.activeId);
+  if (!refinement) return;
+  const questions = refinementQuestions(refinement);
+  const question = questions[index];
+  if (!question) return;
+  const answered = new Set(refinement.answered_questions || []);
+  if (answered.has(question)) answered.delete(question);
+  else answered.add(question);
+  refinement.answered_questions = [...answered];
+  persistRefinements();
+  renderRefineModal();
+  window.requestAnimationFrame(() => {
+    const button = els.refineQuestions.querySelector(`[data-action="toggle-question"][data-index="${index}"]`);
+    if (button) button.focus();
+  });
+}
+
+function updateRefineControls() {
+  const id = state.refine.activeId;
+  if (!id) return;
+  const refinement = state.refinements.get(id);
+  const pending = state.refiningIds.has(id);
+  const starting = !refinement || refinement.messages.length === 0;
+  els.refineInput.disabled = pending || starting;
+  els.refineInput.placeholder = pending
+    ? "Waiting for the assistant…"
+    : starting
+      ? "The assistant starts the conversation…"
+      : "Answer a question or describe what to change…";
+  els.refineSend.disabled = pending || starting || !els.refineInput.value.trim();
+  if (pending) {
+    els.refineSend.replaceChildren(el("span", { class: "spinner", "aria-hidden": "true" }), "Refining…");
+  } else {
+    els.refineSend.replaceChildren("Send");
+  }
+}
+
+function applyRefinementResponse(refinement, response) {
+  const reply = response && response.message;
+  const status = response && response.status;
+  if (!isValidRefinementMessage(reply) || reply.role !== "assistant" || !isValidRefinementStatus(status)) {
+    throw new ApiError("The server returned an unexpected refinement response.", "", "bad_response", 0);
+  }
+  refinement.messages.push({ role: "assistant", content: reply.content });
+  refinement.status = status;
+  const currentQuestions = new Set(refinementQuestions(refinement));
+  refinement.answered_questions = (refinement.answered_questions || []).filter((question) => currentQuestions.has(question));
+  persistRefinements();
+  return status;
+}
+
+async function startRefinementConversation(id) {
+  const item = state.items.find((candidate) => candidate.id === id);
+  const refinement = state.refinements.get(id);
+  if (!item || !refinement || refinement.messages.length > 0 || state.refiningIds.has(id)) return;
+
+  state.refiningIds.add(id);
+  if (state.refine.activeId === id) {
+    state.refine.error = null;
+    state.refine.tab = "conversation";
+  }
+  renderAll();
+
+  try {
+    const response = await api("/api/items/refine", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...itemPayload(item), messages: [] }),
+    });
+    applyRefinementResponse(refinement, response);
+  } catch (error) {
+    if (state.refine.activeId === id) {
+      const staleServer = error.status === 400 && error.code === "invalid_conversation";
+      state.refine.error = {
+        title: "Could not start the conversation.",
+        message: staleServer
+          ? "The running server rejected the opening request, so it may still be running an older version."
+          : error.message,
+        hint: staleServer
+          ? "Restart the project-planner server (stop it, then run `uv run project-planner serve`) and try again."
+          : cleanHint(error.hint),
+      };
+    }
+  } finally {
+    state.refiningIds.delete(id);
+    renderAll();
+    if (state.refine.activeId === id) {
+      updateRefineControls();
+      window.requestAnimationFrame(() => {
+        if (state.refine.activeId === id && state.refine.tab === "conversation" && !els.refineInput.disabled) {
+          els.refineInput.focus();
+        }
+      });
+    }
+  }
+}
+
+async function sendRefinementMessage() {
+  const id = state.refine.activeId;
+  if (!id || state.refiningIds.has(id)) return;
+  const item = state.items.find((candidate) => candidate.id === id);
+  if (!item) return;
+  const text = els.refineInput.value.trim();
+  if (!text) return;
+  const refinement = ensureRefinement(item);
+  if (refinement.messages.length === 0) return;
+
+  const userMessage = { role: "user", content: text };
+  const previousStatus = refinement.status;
+  refinement.messages.push(userMessage);
+  state.refiningIds.add(id);
+  state.refine.error = null;
+  els.refineInput.value = "";
+  persistRefinements();
+  renderAll();
+
+  try {
+    const response = await api("/api/items/refine", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...itemPayload(item),
+        messages: refinement.messages.map(({ role, content }) => ({ role, content })),
+      }),
+    });
+    const status = applyRefinementResponse(refinement, response);
+    if (status.is_ready && !(previousStatus && previousStatus.is_ready)) {
+      showToast("The open questions are settled — review and confirm the proposed description.", "success");
+    }
+  } catch (error) {
+    const index = refinement.messages.lastIndexOf(userMessage);
+    if (index >= 0) refinement.messages.splice(index, 1);
+    persistRefinements();
+    if (state.refine.activeId === id) {
+      state.refine.error = { title: "Could not send that message.", message: error.message, hint: cleanHint(error.hint) };
+      if (!els.refineInput.value) els.refineInput.value = text;
+    }
+  } finally {
+    state.refiningIds.delete(id);
+    renderAll();
+    if (state.refine.activeId === id) {
+      updateRefineControls();
+      window.requestAnimationFrame(() => {
+        if (state.refine.activeId === id && state.refine.tab === "conversation" && !els.refineInput.disabled) {
+          els.refineInput.focus();
+        }
+      });
+    }
+  }
+}
+
+async function copyProposedDescription(button) {
+  const refinement = state.refinements.get(state.refine.activeId);
+  const status = refinement && refinement.status;
+  const text = status && typeof status.suggested_description === "string" ? status.suggested_description.trim() : "";
+  if (!text) return;
+  const copied = await copyText(text);
+  if (copied) {
+    showToast("Proposed description copied to the clipboard.", "success");
+    const original = button.textContent;
+    button.textContent = "Copied!";
+    window.setTimeout(() => {
+      if (button.isConnected) button.textContent = original;
+    }, 1600);
+  } else {
+    showAlert({
+      title: "Could not copy",
+      message: "Your browser blocked clipboard access. Select the proposed description and copy it manually.",
+      hint: "",
+    });
+  }
+}
+
+function onRefineModalClick(event) {
+  if (event.target === els.refineModal) {
+    closeRefinement();
+    return;
+  }
+  const target = event.target instanceof Element ? event.target.closest("button[data-action]") : null;
+  if (!target || target.disabled) return;
+  const action = target.dataset.action;
+  if (action === "close-refine") closeRefinement();
+  else if (action === "copy-proposed") copyProposedDescription(target);
+  else if (action === "refine-tab") setRefineTab(target.dataset.tab);
+  else if (action === "toggle-question") toggleQuestion(Number(target.dataset.index));
+  else if (action === "retry-refine-start") startRefinementConversation(state.refine.activeId);
+}
+
+function onRefineTabsKeydown(event) {
+  const tabs = [...els.refineTabs.querySelectorAll('[role="tab"]')];
+  const current = tabs.indexOf(event.target instanceof Element ? event.target.closest('[role="tab"]') : null);
+  if (current < 0) return;
+  let next = null;
+  if (event.key === "ArrowRight") next = (current + 1) % tabs.length;
+  else if (event.key === "ArrowLeft") next = (current - 1 + tabs.length) % tabs.length;
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = tabs.length - 1;
+  if (next === null) return;
+  event.preventDefault();
+  setRefineTab(tabs[next].dataset.tab);
+}
+
+function onDocumentKeydown(event) {
+  if (!state.refine.activeId) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeRefinement();
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const focusable = [...els.refineDialog.querySelectorAll("button, [href], textarea, input, select, [tabindex]:not([tabindex='-1'])")].filter(
+    (node) => !node.disabled && node.tabIndex !== -1 && node.getClientRects().length > 0,
+  );
+  if (focusable.length === 0) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (!els.refineDialog.contains(document.activeElement)) {
+    event.preventDefault();
+    first.focus();
+  } else if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Interactions                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -833,12 +1585,23 @@ function toggleDescription(id, button) {
 
 function onListClick(event) {
   const target = event.target instanceof Element ? event.target.closest("button[data-action]") : null;
-  if (!target || target.disabled) return;
-  const { action, id } = target.dataset;
-  if (action === "review") reviewItem(id);
-  else if (action === "toggle-description") toggleDescription(id, target);
-  else if (action === "copy-suggestion") copySuggestion(id, target);
-  else if (action === "retry-board") loadBoard();
+  if (target) {
+    if (target.disabled) return;
+    const { action, id } = target.dataset;
+    if (action === "review") reviewItem(id);
+    else if (action === "refine") openRefinement(id, target);
+    else if (action === "toggle-description") toggleDescription(id, target);
+    else if (action === "copy-suggestion") copySuggestion(id, target);
+    else if (action === "retry-board") loadBoard();
+    return;
+  }
+  if (!(event.target instanceof Element)) return;
+  if (event.target.closest("a, button, input, textarea, select, .review-panel")) return;
+  const card = event.target.closest(".item-card");
+  if (!card || !card.dataset.id) return;
+  const selection = window.getSelection ? window.getSelection() : null;
+  if (selection && !selection.isCollapsed && selection.toString().trim()) return;
+  openRefinement(card.dataset.id, card.querySelector('button[data-action="refine"]'));
 }
 
 /* ------------------------------------------------------------------ */
@@ -864,6 +1627,21 @@ function cacheElements() {
     progressFill: "progress-fill",
     alertRegion: "alert-region",
     itemsList: "items-list",
+    refineModal: "refine-modal",
+    refineDialog: "refine-dialog",
+    refineTitle: "refine-title",
+    refineMeta: "refine-meta",
+    refineMessages: "refine-messages",
+    refineError: "refine-error",
+    refineForm: "refine-form",
+    refineInput: "refine-input",
+    refineSend: "refine-send",
+    refineCaseStatus: "refine-case-status",
+    refineTabs: "refine-tabs",
+    refineQuestionsBadge: "refine-questions-badge",
+    refineProposalBadge: "refine-proposal-badge",
+    refineQuestions: "refine-questions",
+    refineProposal: "refine-proposal",
     toast: "toast",
   };
   for (const [key, id] of Object.entries(ids)) {
@@ -898,6 +1676,21 @@ function bindEvents() {
   });
 
   els.itemsList.addEventListener("click", onListClick);
+
+  els.refineModal.addEventListener("click", onRefineModalClick);
+  els.refineTabs.addEventListener("keydown", onRefineTabsKeydown);
+  els.refineForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    sendRefinementMessage();
+  });
+  els.refineInput.addEventListener("input", updateRefineControls);
+  els.refineInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      sendRefinementMessage();
+    }
+  });
+  document.addEventListener("keydown", onDocumentKeydown);
 }
 
 function init() {

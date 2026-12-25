@@ -22,12 +22,18 @@ from project_planner.github import (
 from project_planner.judge_rules import RuleFileError
 from project_planner.llm import LLMConfigError
 from project_planner.quality import QualityAssessment, QualityReviewError
+from project_planner.refinement import (
+    ConversationMessage,
+    RefinementError,
+    RefinementResult,
+    RefinementStatus,
+)
 from project_planner.service import ItemReview, ReviewReport
-from project_planner.web import LazyQualityJudge, create_app
+from project_planner.web import LazyQualityJudge, LazyRefiner, create_app
 
 
 class _FakeService:
-    def __init__(
+    def __init__(  # noqa: PLR0913 - test double mirrors the service collaborators and error switches
         self,
         project: ProjectInfo | None = None,
         items: tuple[ProjectItem, ...] = (),
@@ -35,13 +41,16 @@ class _FakeService:
         columns: tuple[str, ...] = ("Backlog", "Ready"),
         error: Exception | None = None,
         review_error: Exception | None = None,
+        refine_error: Exception | None = None,
     ) -> None:
         self._project = project or _project()
         self._items = items
         self.columns = columns
         self._error = error
         self._review_error = review_error
+        self._refine_error = refine_error
         self.review_calls: list[ProjectItem] = []
+        self.refine_calls: list[tuple[ProjectItem, tuple[ConversationMessage, ...]]] = []
 
     def get_project(self) -> ProjectInfo:
         if self._error is not None:
@@ -58,6 +67,20 @@ class _FakeService:
             raise self._review_error
         self.review_calls.append(item)
         return ItemReview(item=item, assessment=_assessment(item))
+
+    def refine_item(self, item: ProjectItem, messages: tuple[ConversationMessage, ...]) -> RefinementResult:
+        if self._refine_error is not None:
+            raise self._refine_error
+        self.refine_calls.append((item, tuple(messages)))
+        return RefinementResult(
+            message="Q1 - Missing customer state: What should happen if the customer is not found?\nRecommended: Show a clear empty state.",
+            status=RefinementStatus(
+                is_ready=False,
+                score=3,
+                open_questions=("What should happen if the customer is not found?",),
+                suggested_description="",
+            ),
+        )
 
     def review_backlog(
         self,
@@ -200,6 +223,10 @@ def test_index_serves_frontend_page() -> None:
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert "Project Planner" in response.text
+    assert "refine-modal" in response.text
+    assert "refine-tabs" in response.text
+    assert 'data-tab="questions"' in response.text
+    assert 'data-tab="proposal"' in response.text
     assert "/static/app.js" in response.text
     assert "/static/styles.css" in response.text
 
@@ -321,17 +348,113 @@ def test_review_endpoints_reject_cross_site_browser_requests() -> None:
     cross_site = {"Sec-Fetch-Site": "cross-site"}
 
     post = client.post("/api/items/review", json=_item_json(_item("1", "Item", "Backlog")), headers=cross_site)
+    refine = client.post(
+        "/api/items/refine",
+        json={**_item_json(_item("1", "Item", "Backlog")), "messages": [{"role": "user", "content": "Clarify"}]},
+        headers=cross_site,
+    )
     stream = client.get("/api/reviews/stream", headers=cross_site)
 
     assert post.status_code == 403
     assert post.json()["error"]["code"] == "cross_origin"
+    assert refine.status_code == 403
+    assert refine.json()["error"]["code"] == "cross_origin"
     assert stream.status_code == 403
     assert stream.json()["error"]["code"] == "cross_origin"
     assert service.review_calls == []
+    assert service.refine_calls == []
 
     same_origin = client.get("/api/reviews/stream", headers={"Sec-Fetch-Site": "same-origin"})
     assert same_origin.status_code == 200
     assert [name for name, _ in _sse_events(same_origin.text)] == ["start", "review", "done"]
+
+
+def test_refine_item_endpoint_continues_conversation_and_returns_status() -> None:
+    service = _FakeService()
+    item = _item("7", "A vague item", "Backlog", body="Search is slow.")
+    messages = [
+        {"role": "assistant", "content": "What is the goal?"},
+        {"role": "user", "content": "Find customers by email quickly."},
+    ]
+    payload = {**_item_json(item), "messages": messages, "ignored_extra": True}
+
+    response = _client(service).post("/api/items/refine", json=payload)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "message": {
+            "role": "assistant",
+            "content": "Q1 - Missing customer state: What should happen if the customer is not found?\nRecommended: Show a clear empty state.",
+        },
+        "status": {
+            "is_ready": False,
+            "score": 3,
+            "open_questions": ["What should happen if the customer is not found?"],
+            "suggested_description": "",
+        },
+    }
+    assert service.refine_calls == [
+        (
+            item,
+            (
+                ConversationMessage(role="assistant", content="What is the goal?"),
+                ConversationMessage(role="user", content="Find customers by email quickly."),
+            ),
+        )
+    ]
+
+
+def test_refine_item_with_no_messages_starts_conversation() -> None:
+    service = _FakeService()
+    item = _item("7", "A vague item", "Backlog", body="Search is slow.")
+
+    response = _client(service).post("/api/items/refine", json={**_item_json(item), "messages": []})
+
+    assert response.status_code == 200
+    assert response.json()["message"]["role"] == "assistant"
+    assert service.refine_calls == [(item, ())]
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [{"role": "user", "content": "   "}],
+        [{"role": "assistant", "content": "Hello"}],
+        [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Thanks"}],
+    ],
+)
+def test_refine_item_rejects_invalid_conversation(messages: list[dict[str, str]]) -> None:
+    service = _FakeService()
+
+    response = _client(service).post(
+        "/api/items/refine",
+        json={**_item_json(_item("1", "Item", "Backlog")), "messages": messages},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_conversation"
+    assert service.refine_calls == []
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code", "message"),
+    [
+        (LLMConfigError("OPENROUTER_API_KEY is not set."), 503, "llm_config", "OPENROUTER_API_KEY is not set."),
+        (RuleFileError("Invalid YAML in judge rules file."), 503, "rules_error", "Invalid YAML in judge rules file."),
+        (RefinementError("The LLM returned an invalid score: 'great'."), 502, "llm_error", "The LLM returned an invalid score: 'great'."),
+        (RuntimeError("provider down"), 502, "review_failed", "RuntimeError: provider down"),
+    ],
+)
+def test_refine_item_maps_errors(error: Exception, status: int, code: str, message: str) -> None:
+    payload = {
+        **_item_json(_item("1", "Item", "Backlog")),
+        "messages": [{"role": "user", "content": "Clarify"}],
+    }
+
+    response = _client(_FakeService(refine_error=error)).post("/api/items/refine", json=payload)
+
+    assert response.status_code == status
+    assert response.json() == {"error": {"code": code, "message": message, "hint": ""}}
 
 
 def test_review_stream_emits_start_review_and_done_events() -> None:
@@ -452,6 +575,47 @@ def test_lazy_judge_builds_lm_only_on_first_review(monkeypatch: pytest.MonkeyPat
 
     assert first.is_well_written is True
     assert second.is_well_written is False
+    assert len(built) == 1
+
+
+def test_lazy_refiner_builds_lm_only_on_first_conversation_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[object] = []
+    results = [
+        RefinementResult(
+            message="First reply",
+            status=RefinementStatus(is_ready=False, score=2, open_questions=("Who is this for?",), suggested_description="Draft."),
+        ),
+        RefinementResult(
+            message="Second reply",
+            status=RefinementStatus(is_ready=True, score=5, open_questions=(), suggested_description="Final."),
+        ),
+    ]
+
+    class _FakeRefiner:
+        def __init__(self, *, lm: object, rules: object) -> None:
+            self._lm = lm
+            self._rules = rules
+
+        def refine(self, *, title: str, description: str, messages: object) -> RefinementResult:
+            return results.pop(0)
+
+    def _fake_build_lm(settings: object) -> object:
+        lm = object()
+        built.append(lm)
+        return lm
+
+    monkeypatch.setattr(web_app, "build_lm", _fake_build_lm)
+    monkeypatch.setattr(web_app, "ItemRefiner", _FakeRefiner)
+
+    refiner = LazyRefiner(_settings())
+    assert built == []
+
+    messages = [ConversationMessage(role="user", content="Clarify")]
+    first = refiner.refine(title="First", description="One", messages=messages)
+    second = refiner.refine(title="Second", description="Two", messages=messages)
+
+    assert first.message == "First reply"
+    assert second.status.is_ready is True
     assert len(built) == 1
 
 

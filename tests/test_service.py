@@ -10,6 +10,7 @@ from project_planner.config import Settings
 from project_planner.github import GitHubAuthError, ProjectInfo, ProjectItem
 from project_planner.judge_rules import JudgeRulesError
 from project_planner.quality import QualityAssessment
+from project_planner.refinement import ConversationMessage, RefinementError, RefinementResult, RefinementStatus
 from project_planner.service import BacklogService, service_from_settings
 
 
@@ -278,3 +279,52 @@ def test_service_from_settings_requires_project_token() -> None:
 
     with pytest.raises(GitHubAuthError, match="GITHUB_PROJECT_TOKEN"):
         service_from_settings(settings, judge=_FakeJudge())
+
+
+class _FakeRefiner:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def refine(
+        self,
+        *,
+        title: str,
+        description: str,
+        messages: tuple[ConversationMessage, ...],
+    ) -> RefinementResult:
+        self.calls.append({"title": title, "description": description, "messages": tuple(messages)})
+        return RefinementResult(
+            message="What should happen on timeout?",
+            status=RefinementStatus(
+                is_ready=False,
+                score=3,
+                open_questions=("What should happen on timeout?",),
+                suggested_description="Updated description.",
+            ),
+        )
+
+
+def test_refine_item_delegates_to_configured_refiner() -> None:
+    refiner = _FakeRefiner()
+    client = _FakeProjectClient(_project(), [])
+    service = BacklogService(client, _FakeJudge(), owner="Afterstone", number=11, refiner=refiner)
+    item = _item("7", "Vague item", "Backlog", body="Body text")
+    messages = (
+        ConversationMessage(role="assistant", content="What is the goal?"),
+        ConversationMessage(role="user", content="Reduce checkout failures."),
+    )
+
+    result = service.refine_item(item, messages)
+
+    assert result.message == "What should happen on timeout?"
+    assert refiner.calls == [{"title": "Vague item", "description": "Body text", "messages": messages}]
+
+
+def test_refine_item_requires_a_refiner() -> None:
+    service, _, _ = _service([])
+
+    with pytest.raises(RefinementError, match="not configured"):
+        service.refine_item(
+            _item("7", "Item", "Backlog"),
+            (ConversationMessage(role="user", content="Clarify the goal."),),
+        )

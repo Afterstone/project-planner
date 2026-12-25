@@ -35,3 +35,13 @@ rules:
     title: Reasonable estimate
     instruction: The item includes a reasonable time or effort estimate based on historical data.
     enabled: true
+
+  - id: readiness
+    title: Readiness
+    instruction: >
+      The item is ready to be worked on, with all necessary information and dependencies clarified.
+      Any blockers or dependencies should be identified and resolved.
+      This includes access to systems we should be working on, people we need to book time with,
+      clarification meetings that need to be booked, go/no-go from security and legal,
+      and any other prerequisites for starting work should be addressed.
+    enabled: true

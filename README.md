@@ -167,16 +167,25 @@ HTML/CSS/JavaScript dashboard (no Node build step). The page lets you:
   a progress bar and a Stop button.
 - Read the verdict, 1–5 score, feedback, and suggested rewrite for each item, and copy a
   suggestion with one click.
+- Click an item (or its **Refine** button) to open a refinement panel. It is a back-and-forth
+  conversation with the LLM reviewer: when you open the panel, the assistant starts by summarizing
+  what it currently understands about the task from the title and description, then grills you with
+  numbered clarifying questions (each with a recommended answer) in rounds before drafting
+  anything. Tabs separate the conversation, the open-questions checklist, and the proposed
+  description; the compact case status stays visible as you talk, and questions can be ticked off
+  to strike them through once they feel answered. A proposed description is only written once the
+  questions are settled, and can be copied with one click.
 
-Results are kept in the browser's `localStorage` and are invalidated automatically when an
-item's title or description changes. The frontend is read-only: it never writes suggestions
-back to GitHub. Reading the board only needs `GITHUB_PROJECT_TOKEN`; the LLM is configured
-lazily on the first review, so a missing LLM key does not stop you from browsing items.
+Reviews and refinement conversations are kept in the browser's `localStorage` and are invalidated
+automatically when an item's title or description changes. The frontend is read-only: it never
+writes suggestions back to GitHub. Reading the board only needs `GITHUB_PROJECT_TOKEN`; the LLM is
+configured lazily on the first review or refinement turn, so a missing LLM key does not stop you
+from browsing items.
 
 The web code lives in `src/project_planner/web/`:
 
 - `app.py` — `create_app()` builds the FastAPI app, JSON endpoints, the SSE review stream, and
-  the lazily constructed quality judge.
+  the lazily constructed quality judge and conversational refiner.
 - `serialization.py` — converts service dataclasses to JSON and maps backend errors to
   readable error payloads.
 - `static/` — `index.html`, `styles.css`, and `app.js`.
@@ -188,7 +197,14 @@ API endpoints (interactive docs at `/api/docs`):
 | `GET /api/config` | Secret-free summary of the configured board, repo, LLM, and token status |
 | `GET /api/board` | Board metadata, review columns, and backlog/Ready items |
 | `POST /api/items/review` | Review one item supplied as JSON; returns `{item, assessment}` |
+| `POST /api/items/refine` | Continue a refinement conversation, or send `messages: []` to have the assistant open it with an understanding summary; returns `{message, status}` |
 | `GET /api/reviews/stream` | Server-Sent Events stream for reviewing the whole backlog |
+
+The refinement endpoint returns the assistant's next `message` and the updated case `status`
+(`is_ready`, 1–5 `score`, `open_questions`, and `suggested_description`). `suggested_description`
+stays empty while `is_ready` is false so the assistant cannot propose rewritten text before it has
+enough information. The refiner lives in `src/project_planner/refinement.py` and uses the same
+configurable judge rules as the quality review.
 
 The stream emits `start` (project, columns, items, total), `review` (one item review), `done`
 (counts), and `failed` (an error payload) events.

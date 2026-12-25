@@ -12,14 +12,14 @@ import json
 import logging
 import queue
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from project_planner.config import Settings, get_settings
@@ -27,16 +27,25 @@ from project_planner.github import GitHubError, ProjectInfo, ProjectItem, projec
 from project_planner.judge_rules import JudgeRulesError, load_rule_set
 from project_planner.llm import LLMConfigError, build_lm, describe_llm
 from project_planner.quality import ItemQualityJudge, QualityAssessment, QualityReviewError
+from project_planner.refinement import ConversationMessage, ItemRefiner, RefinementError, RefinementResult
 from project_planner.service import BacklogService, ItemReview, ReviewReport
 from project_planner.web.serialization import (
     error_payload,
     serialize_item,
     serialize_project,
+    serialize_refinement,
     serialize_report_summary,
     serialize_review,
 )
 
-__all__ = ["STATIC_DIR", "LazyQualityJudge", "ReviewItemRequest", "create_app"]
+__all__ = [
+    "STATIC_DIR",
+    "LazyQualityJudge",
+    "LazyRefiner",
+    "RefineItemRequest",
+    "ReviewItemRequest",
+    "create_app",
+]
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -44,7 +53,7 @@ _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
 ServiceFactory = Callable[[], BacklogService]
 _EventQueue = queue.Queue[tuple[str, dict[str, object]] | None]
-_EXPECTED_ERRORS = (GitHubError, JudgeRulesError, LLMConfigError, QualityReviewError)
+_EXPECTED_ERRORS = (GitHubError, JudgeRulesError, LLMConfigError, QualityReviewError, RefinementError)
 _SAME_ORIGIN_FETCH_SITES = frozenset({"same-origin", "none"})
 
 
@@ -73,6 +82,22 @@ class ReviewItemRequest(BaseModel):
         )
 
 
+class RefineMessagePayload(BaseModel):
+    """One conversation turn supplied by the browser."""
+
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class RefineItemRequest(ReviewItemRequest):
+    """A board item plus the refinement conversation so far."""
+
+    messages: list[RefineMessagePayload] = Field(default_factory=list)
+
+    def to_messages(self) -> list[ConversationMessage]:
+        return [ConversationMessage(role=message.role, content=message.content) for message in self.messages]
+
+
 class LazyQualityJudge:
     """Build the configured LLM judge on first use.
 
@@ -99,6 +124,34 @@ class LazyQualityJudge:
         return self._get_judge().judge(title=title, description=description)
 
 
+class LazyRefiner:
+    """Build the conversational refiner on first use, mirroring :class:`LazyQualityJudge`."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._refiner: ItemRefiner | None = None
+        self._lock = threading.Lock()
+
+    def _get_refiner(self) -> ItemRefiner:
+        refiner = self._refiner
+        if refiner is None:
+            with self._lock:
+                if self._refiner is None:
+                    rules = load_rule_set(self._settings.judge_rules_file)
+                    self._refiner = ItemRefiner(lm=build_lm(self._settings), rules=rules)
+                refiner = self._refiner
+        return refiner
+
+    def refine(
+        self,
+        *,
+        title: str,
+        description: str,
+        messages: Sequence[ConversationMessage],
+    ) -> RefinementResult:
+        return self._get_refiner().refine(title=title, description=description, messages=messages)
+
+
 def _default_service_factory(settings: Settings) -> ServiceFactory:
     def build() -> BacklogService:
         return BacklogService(
@@ -106,6 +159,7 @@ def _default_service_factory(settings: Settings) -> ServiceFactory:
             LazyQualityJudge(settings),
             owner=settings.github_project_owner,
             number=settings.github_project_number,
+            refiner=LazyRefiner(settings),
         )
 
     return build
@@ -141,8 +195,34 @@ def _reject_cross_origin(request: Request) -> None:
         )
 
 
+def _validate_refine_messages(messages: Sequence[ConversationMessage]) -> None:
+    if any(not message.content.strip() for message in messages):
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"code": "invalid_conversation", "message": "Send a non-empty reviewer message to refine an item.", "hint": ""}},
+        )
+    if messages and messages[-1].role != "user":
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"code": "invalid_conversation", "message": "The conversation must end with a reviewer message.", "hint": ""}},
+        )
+
+
 def _sse_event(event: str, data: dict[str, object]) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _register_refinement_route(app: FastAPI, factory: ServiceFactory) -> None:
+    @app.post("/api/items/refine", dependencies=[Depends(_reject_cross_origin)])
+    def refine_item(payload: RefineItemRequest) -> dict[str, object]:
+        messages = payload.to_messages()
+        _validate_refine_messages(messages)
+
+        def run() -> dict[str, object]:
+            service = factory()
+            return serialize_refinement(service.refine_item(payload.to_project_item(), messages))
+
+        return _call(run)
 
 
 class _ClientDisconnected(Exception):
@@ -276,6 +356,8 @@ def create_app(settings: Settings | None = None, *, service_factory: ServiceFact
             return serialize_review(service.review_item(payload.to_project_item()))
 
         return _call(run)
+
+    _register_refinement_route(app, factory)
 
     @app.get("/api/reviews/stream", dependencies=[Depends(_reject_cross_origin)])
     def stream_reviews() -> StreamingResponse:
