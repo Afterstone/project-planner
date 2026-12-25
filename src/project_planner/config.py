@@ -10,6 +10,7 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LLMProvider = Literal["openrouter", "lmstudio", "ollama"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = PROJECT_ROOT / ".env"
@@ -47,6 +48,7 @@ class Settings(BaseSettings):
     llm_provider: LLMProvider = "openrouter"
     llm_temperature: float = Field(default=0.0, ge=0.0)
     llm_max_tokens: int = Field(default=2048, gt=0)
+    llm_reasoning_effort: ReasoningEffort | None = None
 
     # OpenRouter
     openrouter_api_key: SecretStr | None = None

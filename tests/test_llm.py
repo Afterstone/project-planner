@@ -37,6 +37,50 @@ def test_openrouter_builds_native_lm() -> None:
     assert lm.kwargs["max_tokens"] == 512
 
 
+def test_openrouter_passes_reasoning_effort() -> None:
+    lm = build_lm(
+        _settings(
+            llm_provider="openrouter",
+            openrouter_api_key="sk-or-test",
+            llm_reasoning_effort="max",
+        )
+    )
+
+    assert lm.kwargs["reasoning_effort"] == "max"
+
+
+def test_reasoning_effort_is_omitted_when_unset() -> None:
+    lm = build_lm(
+        _settings(
+            llm_provider="openrouter",
+            openrouter_api_key="sk-or-test",
+            llm_reasoning_effort=None,
+        )
+    )
+
+    assert "reasoning_effort" not in lm.kwargs
+
+
+def test_ollama_and_lmstudio_pass_reasoning_effort() -> None:
+    ollama_lm = build_lm(
+        _settings(
+            llm_provider="ollama",
+            ollama_model="qwen3:8b",
+            llm_reasoning_effort="high",
+        )
+    )
+    lmstudio_lm = build_lm(
+        _settings(
+            llm_provider="lmstudio",
+            lmstudio_model="qwen/qwen3-8b",
+            llm_reasoning_effort="high",
+        )
+    )
+
+    assert ollama_lm.kwargs["reasoning_effort"] == "high"
+    assert lmstudio_lm.kwargs["reasoning_effort"] == "high"
+
+
 def test_openrouter_strips_duplicate_provider_prefix() -> None:
     lm = build_lm(
         _settings(
@@ -140,3 +184,19 @@ def test_describe_llm_never_exposes_secrets() -> None:
     assert "google/gemini-3.8-flash" in description
     assert "api_key=set" in description
     assert "sk-or-super-secret" not in description
+
+
+def test_describe_llm_includes_configured_reasoning_effort() -> None:
+    with_effort = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        llm_reasoning_effort="max",
+    )
+    without_effort = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        llm_reasoning_effort=None,
+    )
+
+    assert "reasoning=max" in describe_llm(with_effort)
+    assert "reasoning=" not in describe_llm(without_effort)

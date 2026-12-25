@@ -40,6 +40,21 @@ def resolve_provider(settings: Settings) -> LLMProvider:
     return settings.llm_provider
 
 
+def _generation_options(settings: Settings) -> dict[str, object]:
+    """Return the generation options shared by every provider.
+
+    ``reasoning_effort`` is forwarded to DSPy only when configured, so models or
+    servers that do not support reasoning controls keep their previous behaviour.
+    """
+    options: dict[str, object] = {
+        "temperature": settings.llm_temperature,
+        "max_tokens": settings.llm_max_tokens,
+    }
+    if settings.llm_reasoning_effort is not None:
+        options["reasoning_effort"] = settings.llm_reasoning_effort
+    return options
+
+
 def build_lm(settings: Settings | None = None) -> dspy.LM:
     """Build a ``dspy.LM`` for the provider selected in ``settings``.
 
@@ -50,8 +65,7 @@ def build_lm(settings: Settings | None = None) -> dspy.LM:
     """
     settings = settings or get_settings()
     provider = resolve_provider(settings)
-    temperature = settings.llm_temperature
-    max_tokens = settings.llm_max_tokens
+    generation_options = _generation_options(settings)
 
     if provider == "openrouter":
         api_key = _secret_value(settings.openrouter_api_key)
@@ -68,8 +82,7 @@ def build_lm(settings: Settings | None = None) -> dspy.LM:
             f"openrouter/{model}",
             api_key=api_key,
             model_type="chat",
-            temperature=temperature,
-            max_tokens=max_tokens,
+            **generation_options,
         )
 
     if provider == "ollama":
@@ -84,8 +97,7 @@ def build_lm(settings: Settings | None = None) -> dspy.LM:
             f"ollama/{model}",
             api_base=settings.ollama_base_url,
             model_type="chat",
-            temperature=temperature,
-            max_tokens=max_tokens,
+            **generation_options,
         )
 
     if provider == "lmstudio":
@@ -102,8 +114,7 @@ def build_lm(settings: Settings | None = None) -> dspy.LM:
             api_base=settings.lmstudio_base_url,
             api_key=api_key,
             model_type="chat",
-            temperature=temperature,
-            max_tokens=max_tokens,
+            **generation_options,
         )
 
     raise LLMConfigError(f"Unsupported LLM provider: {provider!r}")
@@ -120,11 +131,12 @@ def describe_llm(settings: Settings | None = None) -> str:
     """Return a human-readable, secret-free summary of the selected LLM."""
     settings = settings or get_settings()
     provider = resolve_provider(settings)
+    reasoning = f" reasoning={settings.llm_reasoning_effort}" if settings.llm_reasoning_effort is not None else ""
     if provider == "openrouter":
         key_status = "set" if _secret_value(settings.openrouter_api_key) else "missing"
-        return f"openrouter model={settings.openrouter_model} api_key={key_status}"
+        return f"openrouter model={settings.openrouter_model}{reasoning} api_key={key_status}"
     if provider == "ollama":
-        return f"ollama model={settings.ollama_model or '<unset>'} base_url={settings.ollama_base_url}"
+        return f"ollama model={settings.ollama_model or '<unset>'} base_url={settings.ollama_base_url}{reasoning}"
     if provider == "lmstudio":
-        return f"lmstudio model={settings.lmstudio_model or '<unset>'} base_url={settings.lmstudio_base_url}"
+        return f"lmstudio model={settings.lmstudio_model or '<unset>'} base_url={settings.lmstudio_base_url}{reasoning}"
     return str(provider)

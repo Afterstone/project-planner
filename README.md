@@ -26,7 +26,8 @@ All settings are read from environment variables, falling back to `.env` in the 
 | `JUDGE_RULES_FILE` | `judge_rules.yaml` if present | Optional YAML file defining the LLM judge's rules |
 | `LLM_PROVIDER` | `openrouter` | `openrouter`, `lmstudio`, or `ollama` |
 | `LLM_TEMPERATURE` | `0.0` | Sampling temperature |
-| `LLM_MAX_TOKENS` | `2048` | Max response tokens |
+| `LLM_MAX_TOKENS` | `2048` | Max response tokens (includes reasoning tokens) |
+| `LLM_REASONING_EFFORT` | — | Optional reasoning effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; supported levels depend on the model |
 | `OPENROUTER_API_KEY` | — | OpenRouter API key |
 | `OPENROUTER_MODEL` | `anthropic/claude-sonnet-5.6` | OpenRouter model id |
 | `LMSTUDIO_BASE_URL` | `http://localhost:1234/v1` | LM Studio OpenAI-compatible server |

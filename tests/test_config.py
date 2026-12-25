@@ -22,6 +22,7 @@ def test_defaults() -> None:
     assert settings.llm_provider == "openrouter"
     assert settings.llm_temperature == 0.0
     assert settings.llm_max_tokens == 2048
+    assert settings.llm_reasoning_effort is None
     assert settings.openrouter_api_key is None
     assert settings.openrouter_model == "anthropic/claude-sonnet-5.6"
     assert settings.lmstudio_base_url == "http://localhost:1234/v1"
@@ -80,7 +81,7 @@ def test_environment_overrides_dotenv(tmp_path: Path, monkeypatch: pytest.Monkey
 def test_blank_dotenv_values_are_ignored(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "GITHUB_PROJECT_TOKEN=\nGITHUB_REPO_TOKEN=\nOPENROUTER_API_KEY=\nOLLAMA_MODEL=\nLMSTUDIO_MODEL=\nLLM_TEMPERATURE=\nLLM_PROVIDER=\n",
+        "GITHUB_PROJECT_TOKEN=\nGITHUB_REPO_TOKEN=\nOPENROUTER_API_KEY=\nOLLAMA_MODEL=\nLMSTUDIO_MODEL=\nLLM_TEMPERATURE=\nLLM_REASONING_EFFORT=\nLLM_PROVIDER=\n",
         encoding="utf-8",
     )
 
@@ -92,12 +93,26 @@ def test_blank_dotenv_values_are_ignored(tmp_path: Path) -> None:
     assert settings.ollama_model is None
     assert settings.lmstudio_model is None
     assert settings.llm_temperature == 0.0
+    assert settings.llm_reasoning_effort is None
     assert settings.llm_provider == "openrouter"
+
+
+def test_reads_reasoning_effort_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "high")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.llm_reasoning_effort == "high"
 
 
 def test_unknown_provider_is_rejected() -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, llm_provider="not-a-provider")
+
+
+def test_unknown_reasoning_effort_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, llm_reasoning_effort="turbo")
 
 
 def test_secrets_are_not_in_repr() -> None:
