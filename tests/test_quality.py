@@ -9,7 +9,8 @@ import dspy
 import pytest
 
 from project_planner.judge_rules import DEFAULT_RULE_SET, JudgeRule, JudgeRuleSet, render_instructions
-from project_planner.quality import ItemQualityJudge, QualityAssessment, QualityReviewError
+from project_planner.llm_response import LLMResponseError
+from project_planner.quality import ItemQualityJudge, QualityAssessment
 
 
 class _FakePredictor:
@@ -87,7 +88,7 @@ def test_judge_rejects_invalid_score() -> None:
     )
     judge = ItemQualityJudge(predictor=_FakePredictor(prediction))
 
-    with pytest.raises(QualityReviewError, match="invalid score"):
+    with pytest.raises(LLMResponseError, match="invalid score"):
         judge.judge(title="Item", description="Description")
 
 
@@ -100,7 +101,7 @@ def test_judge_rejects_boolean_score() -> None:
     )
     judge = ItemQualityJudge(predictor=_FakePredictor(prediction))
 
-    with pytest.raises(QualityReviewError, match="invalid score"):
+    with pytest.raises(LLMResponseError, match="invalid score"):
         judge.judge(title="Item", description="Description")
 
 
@@ -113,46 +114,15 @@ def test_judge_rejects_invalid_boolean() -> None:
     )
     judge = ItemQualityJudge(predictor=_FakePredictor(prediction))
 
-    with pytest.raises(QualityReviewError, match="is_well_written"):
+    with pytest.raises(LLMResponseError, match="is_well_written"):
         judge.judge(title="Item", description="Description")
-
-
-@pytest.mark.parametrize(
-    ("raw_value", "expected"),
-    [
-        (True, True),
-        (False, False),
-        ("true", True),
-        (" TRUE ", True),
-        ("yes", True),
-        (" YES ", True),
-        ("1", True),
-        ("false", False),
-        (" FALSE ", False),
-        ("no", False),
-        (" No ", False),
-        ("0", False),
-    ],
-)
-def test_judge_coerces_well_written_boolean_truth_table(raw_value: object, expected: bool) -> None:
-    prediction = SimpleNamespace(
-        is_well_written=raw_value,
-        score=3,
-        feedback="Feedback",
-        suggested_description="Suggestion",
-    )
-    judge = ItemQualityJudge(predictor=_FakePredictor(prediction))
-
-    assessment = judge.judge(title="Item", description="Description")
-
-    assert assessment.is_well_written is expected
 
 
 def test_judge_rejects_incomplete_prediction() -> None:
     prediction = SimpleNamespace(is_well_written=True, score=3, feedback="Feedback")
     judge = ItemQualityJudge(predictor=_FakePredictor(prediction))
 
-    with pytest.raises(QualityReviewError, match="incomplete quality review"):
+    with pytest.raises(LLMResponseError, match="missing: suggested_description"):
         judge.judge(title="Item", description="Description")
 
 

@@ -24,10 +24,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from project_planner.config import Settings, get_settings
 from project_planner.github import GitHubError, ProjectInfo, ProjectItem, project_client_from_settings
-from project_planner.judge_rules import JudgeRulesError, load_rule_set
-from project_planner.llm import LLMConfigError, build_lm, describe_llm
-from project_planner.quality import ItemQualityJudge, QualityAssessment, QualityReviewError
-from project_planner.refinement import ConversationMessage, ItemRefiner, RefinementError, RefinementResult
+from project_planner.judge_rules import JudgeRulesError
+from project_planner.llm import LLMConfigError, describe_llm
+from project_planner.llm_response import LLMResponseError
+from project_planner.refinement import ConversationMessage, RefinementError
+from project_planner.reviewers import LLMReviewers
 from project_planner.service import BacklogService, ItemReview, ReviewReport
 from project_planner.web.serialization import (
     error_payload,
@@ -40,8 +41,6 @@ from project_planner.web.serialization import (
 
 __all__ = [
     "STATIC_DIR",
-    "LazyQualityJudge",
-    "LazyRefiner",
     "RefineItemRequest",
     "ReviewItemRequest",
     "create_app",
@@ -53,7 +52,7 @@ _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
 ServiceFactory = Callable[[], BacklogService]
 _EventQueue = queue.Queue[tuple[str, dict[str, object]] | None]
-_EXPECTED_ERRORS = (GitHubError, JudgeRulesError, LLMConfigError, QualityReviewError, RefinementError)
+_EXPECTED_ERRORS = (GitHubError, JudgeRulesError, LLMConfigError, LLMResponseError, RefinementError)
 _SAME_ORIGIN_FETCH_SITES = frozenset({"same-origin", "none"})
 
 
@@ -98,68 +97,16 @@ class RefineItemRequest(ReviewItemRequest):
         return [ConversationMessage(role=message.role, content=message.content) for message in self.messages]
 
 
-class LazyQualityJudge:
-    """Build the configured LLM judge on first use.
-
-    Reading the board should not require LLM credentials, so the browser frontend builds the
-    service with this judge and only constructs the DSPy LM when the first review runs.
-    """
-
-    def __init__(self, settings: Settings) -> None:
-        self._settings = settings
-        self._judge: ItemQualityJudge | None = None
-        self._lock = threading.Lock()
-
-    def _get_judge(self) -> ItemQualityJudge:
-        judge = self._judge
-        if judge is None:
-            with self._lock:
-                if self._judge is None:
-                    rules = load_rule_set(self._settings.judge_rules_file)
-                    self._judge = ItemQualityJudge(lm=build_lm(self._settings), rules=rules)
-                judge = self._judge
-        return judge
-
-    def judge(self, *, title: str, description: str) -> QualityAssessment:
-        return self._get_judge().judge(title=title, description=description)
-
-
-class LazyRefiner:
-    """Build the conversational refiner on first use, mirroring :class:`LazyQualityJudge`."""
-
-    def __init__(self, settings: Settings) -> None:
-        self._settings = settings
-        self._refiner: ItemRefiner | None = None
-        self._lock = threading.Lock()
-
-    def _get_refiner(self) -> ItemRefiner:
-        refiner = self._refiner
-        if refiner is None:
-            with self._lock:
-                if self._refiner is None:
-                    rules = load_rule_set(self._settings.judge_rules_file)
-                    self._refiner = ItemRefiner(lm=build_lm(self._settings), rules=rules)
-                refiner = self._refiner
-        return refiner
-
-    def refine(
-        self,
-        *,
-        title: str,
-        description: str,
-        messages: Sequence[ConversationMessage],
-    ) -> RefinementResult:
-        return self._get_refiner().refine(title=title, description=description, messages=messages)
-
-
 def _default_service_factory(settings: Settings) -> ServiceFactory:
+    reviewers = LLMReviewers(settings)
+
     def build() -> BacklogService:
         return BacklogService(
             project_client_from_settings(settings),
-            LazyQualityJudge(settings),
+            reviewers.quality_judge,
             owner=settings.github_project_owner,
             number=settings.github_project_number,
-            refiner=LazyRefiner(settings),
+            refiner=reviewers.item_refiner,
         )
 
     return build

@@ -111,6 +111,10 @@ contains no CLI or rendering code, so the browser frontend calls the same method
 (`get_project()`, `list_backlog_items()`, `review_item()`, and `review_backlog(progress=..., on_start=...)`)
 while the CLI is just one presentation layer.
 
+The quality judge and conversational refiner are assembled together by `LLMReviewers` in
+`src/project_planner/reviewers.py`, which loads one rule snapshot and one DSPy LM and shares both
+between the two capabilities.
+
 Exit codes for `review`: `0` the review completed (even if items need work), `1` a GitHub or
 LLM call failed, `2` configuration is missing.
 
@@ -132,7 +136,9 @@ so business rules can be changed without touching the DSPy signature or review c
 By default, `judge_rules.yaml` in the project root defines the complete rule set. Edit it
 directly to change a rule, toggle it with `enabled: false`, add a new entry under `rules`, or
 delete an entry to remove it. Set `JUDGE_RULES_FILE` to use a different file; if no file is
-available, the built-in defaults apply.
+available, the built-in defaults apply. The CLI reads the rules file each time it runs. The
+browser server reads it once, on the first review or refinement, and keeps that snapshot until
+it is restarted.
 
 ```yaml
 version: 1
@@ -180,14 +186,13 @@ HTML/CSS/JavaScript dashboard (no Node build step). The page lets you:
 
 Reviews and refinement conversations are kept in the browser's `localStorage` and are invalidated
 automatically when an item's title or description changes. The frontend is read-only: it never
-writes suggestions back to GitHub. Reading the board only needs `GITHUB_PROJECT_TOKEN`; the LLM is
-configured lazily on the first review or refinement turn, so a missing LLM key does not stop you
-from browsing items.
+writes suggestions back to GitHub. Reading the board only needs `GITHUB_PROJECT_TOKEN`; the LLM
+reviewers are configured lazily on the first review or refinement turn, so a missing LLM key does
+not stop you from browsing items.
 
 The web code lives in `src/project_planner/web/`:
 
-- `app.py` — `create_app()` builds the FastAPI app, JSON endpoints, the SSE review stream, and
-  the lazily constructed quality judge and conversational refiner.
+- `app.py` — `create_app()` builds the FastAPI app, JSON endpoints, and the SSE review stream.
 - `serialization.py` — converts service dataclasses to JSON and maps backend errors to
   readable error payloads.
 - `static/` — `index.html`, `styles.css`, and `app.js`.

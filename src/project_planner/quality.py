@@ -2,25 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, cast
 
 import dspy
 
 from project_planner.judge_rules import DEFAULT_RULE_SET, JudgeRuleSet, render_instructions
+from project_planner.llm_response import coerce_bool, coerce_score, require_fields
 
 __all__ = [
     "ItemQualityJudge",
     "ItemQualitySignature",
     "QualityAssessment",
     "QualityPredictor",
-    "QualityReviewError",
 ]
-
-
-class QualityReviewError(RuntimeError):
-    """Raised when the LLM returns an unusable quality review."""
 
 
 @dataclass(frozen=True)
@@ -54,49 +49,17 @@ class QualityPredictor(Protocol):
     def __call__(self, *, title: str, description: str) -> object: ...
 
 
-def _field(prediction: object, name: str) -> object:
-    if isinstance(prediction, Mapping):
-        return prediction.get(name)
-    return getattr(prediction, name, None)
-
-
-def _coerce_bool(raw: object) -> bool:
-    if isinstance(raw, bool):
-        return raw
-    if isinstance(raw, str):
-        lowered = raw.strip().casefold()
-        if lowered in {"true", "yes", "1"}:
-            return True
-        if lowered in {"false", "no", "0"}:
-            return False
-    raise QualityReviewError(f"The LLM returned an invalid is_well_written value: {raw!r}.")
-
-
-def _coerce_score(raw: object) -> int:
-    if isinstance(raw, bool):
-        raise QualityReviewError(f"The LLM returned an invalid score: {raw!r}.")
-    if isinstance(raw, int):
-        score = raw
-    elif isinstance(raw, str):
-        try:
-            score = int(raw.strip())
-        except ValueError as exc:
-            raise QualityReviewError(f"The LLM returned an invalid score: {raw!r}.") from exc
-    else:
-        raise QualityReviewError(f"The LLM returned an invalid score: {raw!r}.")
-    return max(1, min(5, score))
-
-
 def _assessment_from_prediction(prediction: object) -> QualityAssessment:
-    raw_well_written = _field(prediction, "is_well_written")
-    raw_score = _field(prediction, "score")
-    feedback = _field(prediction, "feedback")
-    suggested_description = _field(prediction, "suggested_description")
-    if raw_well_written is None or raw_score is None or feedback is None or suggested_description is None:
-        raise QualityReviewError("The LLM returned an incomplete quality review.")
+    raw_well_written, raw_score, feedback, suggested_description = require_fields(
+        prediction,
+        "is_well_written",
+        "score",
+        "feedback",
+        "suggested_description",
+    )
     return QualityAssessment(
-        is_well_written=_coerce_bool(raw_well_written),
-        score=_coerce_score(raw_score),
+        is_well_written=coerce_bool(raw_well_written, field_name="is_well_written"),
+        score=coerce_score(raw_score, minimum=1, maximum=5),
         feedback=str(feedback).strip(),
         suggested_description=str(suggested_description).strip(),
     )
