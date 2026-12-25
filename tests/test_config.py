@@ -1,0 +1,112 @@
+"""Tests for settings loading from .env and environment variables."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from project_planner.config import Settings
+
+
+def test_defaults() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.github_project_token is None
+    assert settings.github_project_owner == "Afterstone"
+    assert settings.github_project_number == 11
+    assert settings.github_repo_token is None
+    assert settings.github_repo == "Afterstone/project-planner"
+    assert settings.llm_provider == "openrouter"
+    assert settings.llm_temperature == 0.0
+    assert settings.llm_max_tokens == 2048
+    assert settings.openrouter_api_key is None
+    assert settings.openrouter_model == "anthropic/claude-sonnet-5.6"
+    assert settings.lmstudio_base_url == "http://localhost:1234/v1"
+    assert settings.lmstudio_model is None
+    assert settings.ollama_base_url == "http://localhost:11434/v1"
+    assert settings.ollama_model is None
+
+
+def test_reads_values_from_dotenv(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "GITHUB_PROJECT_TOKEN=ghp_example",
+                "GITHUB_REPO_TOKEN=github_pat_example",
+                "GITHUB_REPO=Afterstone/other-repo",
+                "GITHUB_PROJECT_NUMBER=42",
+                "LLM_PROVIDER=ollama",
+                "OLLAMA_MODEL=qwen3:8b",
+                "OPENROUTER_API_KEY=sk-or-file",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    settings = Settings(_env_file=env_file)
+
+    assert settings.github_project_token is not None
+    assert settings.github_project_token.get_secret_value() == "ghp_example"
+    assert settings.github_repo_token is not None
+    assert settings.github_repo_token.get_secret_value() == "github_pat_example"
+    assert settings.github_repo == "Afterstone/other-repo"
+    assert settings.github_project_number == 42
+    assert settings.llm_provider == "ollama"
+    assert settings.ollama_model == "qwen3:8b"
+    assert settings.openrouter_api_key is not None
+    assert settings.openrouter_api_key.get_secret_value() == "sk-or-file"
+
+
+def test_environment_overrides_dotenv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("OPENROUTER_API_KEY=from-file\nLLM_PROVIDER=openrouter\n", encoding="utf-8")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "from-env")
+    monkeypatch.setenv("LLM_PROVIDER", "lmstudio")
+    monkeypatch.setenv("LMSTUDIO_MODEL", "qwen/qwen3-8b")
+
+    settings = Settings(_env_file=env_file)
+
+    assert settings.llm_provider == "lmstudio"
+    assert settings.lmstudio_model == "qwen/qwen3-8b"
+    assert settings.openrouter_api_key is not None
+    assert settings.openrouter_api_key.get_secret_value() == "from-env"
+
+
+def test_blank_dotenv_values_are_ignored(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "GITHUB_PROJECT_TOKEN=\nGITHUB_REPO_TOKEN=\nOPENROUTER_API_KEY=\nOLLAMA_MODEL=\nLMSTUDIO_MODEL=\nLLM_TEMPERATURE=\nLLM_PROVIDER=\n",
+        encoding="utf-8",
+    )
+
+    settings = Settings(_env_file=env_file)
+
+    assert settings.github_project_token is None
+    assert settings.github_repo_token is None
+    assert settings.openrouter_api_key is None
+    assert settings.ollama_model is None
+    assert settings.lmstudio_model is None
+    assert settings.llm_temperature == 0.0
+    assert settings.llm_provider == "openrouter"
+
+
+def test_unknown_provider_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, llm_provider="not-a-provider")
+
+
+def test_secrets_are_not_in_repr() -> None:
+    settings = Settings(
+        _env_file=None,
+        github_project_token="ghp_secret",
+        github_repo_token="github_pat_secret",
+        openrouter_api_key="sk-or-secret",
+    )
+
+    assert "ghp_secret" not in repr(settings)
+    assert "github_pat_secret" not in repr(settings)
+    assert "sk-or-secret" not in repr(settings)

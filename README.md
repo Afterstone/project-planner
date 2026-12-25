@@ -1,0 +1,75 @@
+# project-planner
+
+DSPy-backed LLM suite for judging the quality of GitHub Projects (v2) backlog items.
+
+## Setup
+
+Requirements: Python 3.13+ and [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv sync
+cp .env.example .env   # then fill in the secrets in .env
+```
+
+## Configuration
+
+All settings are read from environment variables, falling back to `.env` in the project root
+(environment variables win over `.env`).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GITHUB_PROJECT_TOKEN` | — | Classic PAT with `project` scope; used for Projects (v2) |
+| `GITHUB_PROJECT_OWNER` | `Afterstone` | Login owning the project |
+| `GITHUB_PROJECT_NUMBER` | `11` | Project (v2) number |
+| `GITHUB_REPO_TOKEN` | — | Fine-grained PAT with repo access and `Issues: Read` |
+| `GITHUB_REPO` | `Afterstone/project-planner` | Repository used for issue/PR data (`owner/name`) |
+| `LLM_PROVIDER` | `openrouter` | `openrouter`, `lmstudio`, or `ollama` |
+| `LLM_TEMPERATURE` | `0.0` | Sampling temperature |
+| `LLM_MAX_TOKENS` | `2048` | Max response tokens |
+| `OPENROUTER_API_KEY` | — | OpenRouter API key |
+| `OPENROUTER_MODEL` | `anthropic/claude-sonnet-5.6` | OpenRouter model id |
+| `LMSTUDIO_BASE_URL` | `http://localhost:1234/v1` | LM Studio OpenAI-compatible server |
+| `LMSTUDIO_API_KEY` | `lm-studio` | Optional; LM Studio ignores it unless auth is enabled |
+| `LMSTUDIO_MODEL` | — | Model id loaded in LM Studio |
+| `OLLAMA_BASE_URL` | `http://localhost:11434/v1` | Ollama OpenAI-compatible server |
+| `OLLAMA_MODEL` | — | Installed Ollama model, e.g. `qwen3:8b` |
+
+### GitHub tokens
+
+The setup uses two GitHub credentials, each scoped to what it needs:
+
+- **`GITHUB_PROJECT_TOKEN`** — a **classic PAT** with the `project` scope, used for Projects (v2)
+  GraphQL queries. This board (`https://github.com/users/Afterstone/projects/11`) is
+  **user-owned**, and GitHub fine-grained PATs cannot access Projects owned by a user account
+  (they only work for organization-owned projects with the organization `Projects` permission).
+  Add the `repo` scope only if items link to private-repo issues that the repo token cannot read.
+- **`GITHUB_REPO_TOKEN`** — a **fine-grained PAT** scoped to the repository, with `Issues: Read`
+  (and the implied `Metadata: Read`), used for repository work such as reading issue bodies,
+  labels, and comments. Set `GITHUB_REPO` to `owner/name` of the repository.
+
+In `src/project_planner/github.py`, `project_client_from_settings()` builds the client for
+Projects (v2) GraphQL calls and `repo_client_from_settings()` builds the client for repository
+REST calls.
+
+## LLM providers (DSPy)
+
+DSPy is configured in `src/project_planner/llm.py` using its native routes:
+
+- **OpenRouter** — `dspy.LM("openrouter/<OPENROUTER_MODEL>", api_key=...)`
+- **Ollama** — `dspy.LM("ollama/<OLLAMA_MODEL>", api_base=OLLAMA_BASE_URL)`
+- **LM Studio** — `dspy.LM("openai/<LMSTUDIO_MODEL>", api_base=LMSTUDIO_BASE_URL, model_type="chat")`
+
+To switch providers, change `LLM_PROVIDER` and the corresponding model in `.env`.
+
+## Checking the setup
+
+```bash
+uv run project-planner check --offline   # print configuration only
+uv run project-planner check             # verify project board + repo tokens and send a tiny LLM prompt
+```
+
+`check` reports four lines: the configured board and repositories, then separate results for the
+Projects (v2) check, the repository check (including issue access), and the LLM check.
+
+Exit codes for `check`: `0` all checks passed, `1` a live check failed (for example a token
+cannot access the board or repo), `2` configuration is missing (no token or no API key).
