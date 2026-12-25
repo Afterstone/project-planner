@@ -324,16 +324,31 @@ def test_review_reports_llm_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "Review failed  : RuntimeError: boom" in result.stderr
 
 
-def test_rules_lists_active_rules(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = _settings()
+def test_rules_lists_active_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules_file = tmp_path / "rules.yaml"
+    rules_file.write_text(
+        """
+rules:
+  - id: first-rule
+    title: First rule
+    instruction: First instruction.
+  - id: second-rule
+    title: Second rule
+    instruction: Second instruction.
+    enabled: false
+""",
+        encoding="utf-8",
+    )
+    settings = _settings(judge_rules_file=rules_file)
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
 
     result = _invoke(["rules"])
 
     assert result.exit_code == 0
-    assert "clear-problem-or-goal" in result.stdout
-    assert "[on] Problem or goal" in result.stdout
-    assert "3 enabled of 3" in result.stdout
+    assert "first-rule" in result.stdout
+    assert "[on] First rule" in result.stdout
+    assert "[off] Second rule" in result.stdout
+    assert "1 enabled of 2" in result.stdout
     assert result.stderr == ""
 
 

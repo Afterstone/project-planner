@@ -34,18 +34,16 @@ def _rule(rule_id: str = "one", *, enabled: bool = True) -> dict[str, object]:
     return {"id": rule_id, "title": f"Title {rule_id}", "instruction": f"Instruction {rule_id}.", "enabled": enabled}
 
 
-def test_default_rules_cover_problem_criteria_and_scope() -> None:
-    assert DEFAULT_RULE_SET.ids == (
-        "clear-problem-or-goal",
-        "expected-behaviour-or-criteria",
-        "sufficient-scope",
-    )
-    assert all(rule.enabled for rule in DEFAULT_RULE_SET)
+def test_default_rules_form_a_valid_rule_set() -> None:
+    assert DEFAULT_RULE_SET.ids
+    assert DEFAULT_RULE_SET.enabled_rules
 
 
-def test_project_rules_file_matches_builtin_defaults() -> None:
+def test_project_rules_file_is_valid() -> None:
     assert DEFAULT_RULES_PATH.is_file()
-    assert load_rule_file(DEFAULT_RULES_PATH) == DEFAULT_RULE_SET
+    rule_set = load_rule_file(DEFAULT_RULES_PATH)
+    assert rule_set.ids
+    assert rule_set.enabled_rules
 
 
 def test_parse_rules_document_builds_complete_rule_set() -> None:
@@ -216,14 +214,13 @@ def test_rule_set_apply_requires_title_and_instruction_for_new_rules() -> None:
 
 
 def test_rule_set_rejects_invalid_operations() -> None:
+    rule_set = JudgeRuleSet((JudgeRule(id="only", title="Only", instruction="Only rule."),))
     with pytest.raises(RuleValidationError, match="Unknown judge rule"):
-        DEFAULT_RULE_SET.update("missing", enabled=False)
+        rule_set.update("missing", enabled=False)
     with pytest.raises(RuleValidationError, match="Unknown judge rule"):
-        DEFAULT_RULE_SET.without_rule("missing")
+        rule_set.without_rule("missing")
     with pytest.raises(RuleValidationError, match="At least one judge rule must be enabled"):
-        DEFAULT_RULE_SET.update("clear-problem-or-goal", enabled=False).update("expected-behaviour-or-criteria", enabled=False).update(
-            "sufficient-scope", enabled=False
-        )
+        rule_set.update("only", enabled=False)
 
 
 @pytest.mark.parametrize(

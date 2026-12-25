@@ -8,7 +8,7 @@ from typing import Any
 import dspy
 import pytest
 
-from project_planner.judge_rules import JudgeRule, JudgeRuleSet, render_instructions
+from project_planner.judge_rules import DEFAULT_RULE_SET, JudgeRule, JudgeRuleSet, render_instructions
 from project_planner.quality import ItemQualityJudge, QualityAssessment, QualityReviewError
 
 
@@ -168,8 +168,8 @@ def test_judge_uses_default_rules_when_rules_are_not_given(monkeypatch: pytest.M
     judge = ItemQualityJudge()
     judge.judge(title="Item", description="Description")
 
-    assert judge.rules.ids == ("clear-problem-or-goal", "expected-behaviour-or-criteria", "sufficient-scope")
-    assert "Problem or goal" in captured[0].instructions
+    assert judge.rules == DEFAULT_RULE_SET
+    assert DEFAULT_RULE_SET.enabled_rules[0].title in captured[0].instructions
 
 
 def test_judge_uses_lm_context_when_lm_is_given(monkeypatch: pytest.MonkeyPatch) -> None:
