@@ -4,14 +4,57 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import dspy
 import pytest
 
+import project_planner.reviewers as reviewers_module
 from project_planner.config import Settings
 from project_planner.github import GitHubAuthError, ProjectInfo, ProjectItem
 from project_planner.judge_rules import JudgeRulesError
 from project_planner.quality import QualityAssessment
 from project_planner.refinement import ConversationMessage, RefinementError, RefinementResult, RefinementStatus
 from project_planner.service import BacklogService, service_from_settings
+
+
+class _DspyBoundary:
+    """Records DSPy predictions and LM contexts so real reviewers run without network calls."""
+
+    def __init__(self) -> None:
+        self.signatures: list[dspy.Signature] = []
+        self.contexts: list[dict[str, object]] = []
+
+
+def _stub_dspy(monkeypatch: pytest.MonkeyPatch) -> _DspyBoundary:
+    boundary = _DspyBoundary()
+
+    class _FakePredict:
+        def __init__(self, signature: dspy.Signature) -> None:
+            boundary.signatures.append(signature)
+
+        def __call__(self, **kwargs: object) -> object:
+            if "conversation" in kwargs:
+                return dspy.Prediction(
+                    reply="What should happen next?",
+                    score=8,
+                    is_ready=True,
+                    open_questions="",
+                    suggested_description="Refined description.",
+                )
+            return dspy.Prediction(is_well_written=True, score=4, feedback="Clear.", suggested_description="")
+
+    class _RecordingContext:
+        def __init__(self, **kwargs: object) -> None:
+            boundary.contexts.append(kwargs)
+
+        def __enter__(self) -> None:
+            return None
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr(dspy, "Predict", _FakePredict)
+    monkeypatch.setattr(dspy, "context", _RecordingContext)
+    return boundary
 
 
 class _FakeProjectClient:
@@ -226,49 +269,8 @@ def test_service_from_settings_builds_lm_judge_when_not_injected(monkeypatch: py
     assert service.number == 11
 
 
-def test_service_from_settings_wires_configured_lm_and_judge_into_reviews(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = Settings(
-        _env_file=None,
-        github_project_token="ghp_example",
-        github_project_owner="OtherOwner",
-        github_project_number=42,
-        llm_provider="lmstudio",
-        lmstudio_model="qwen/qwen3-8b",
-    )
-    fake_client = _FakeProjectClient(_project(), [])
-    sentinel_lm = object()
-    built_settings: list[Settings] = []
-    captured: dict[str, object] = {}
-
-    class _RecordingJudge:
-        def __init__(self, *, lm: object, rules: object) -> None:
-            captured["lm"] = lm
-            captured["rules"] = rules
-
-        def judge(self, *, title: str, description: str) -> QualityAssessment:
-            captured["judge_call"] = {"title": title, "description": description}
-            return QualityAssessment(is_well_written=True, score=5, feedback="Clear.", suggested_description="")
-
-    def _fake_build_lm(settings_arg: Settings) -> object:
-        built_settings.append(settings_arg)
-        return sentinel_lm
-
-    monkeypatch.setattr("project_planner.service.project_client_from_settings", lambda settings: fake_client)
-    monkeypatch.setattr("project_planner.service.build_lm", _fake_build_lm)
-    monkeypatch.setattr("project_planner.service.ItemQualityJudge", _RecordingJudge)
-
-    service = service_from_settings(settings)
-    item = _item("7", "A good item", "Backlog", body="Body text")
-    review = service.review_item(item)
-
-    assert built_settings == [settings]
-    assert captured["lm"] is sentinel_lm
-    assert captured["judge_call"] == {"title": "A good item", "description": "Body text"}
-    assert review.item == item
-    assert review.assessment.is_well_written is True
-
-
-def test_service_from_settings_passes_loaded_rules_to_the_judge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_service_from_settings_builds_shared_reviewers_eagerly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    boundary = _stub_dspy(monkeypatch)
     rules_file = tmp_path / "rules.yaml"
     rules_file.write_text(
         "rules:\n  - id: custom\n    title: Custom\n    instruction: Check custom.\n",
@@ -277,26 +279,91 @@ def test_service_from_settings_passes_loaded_rules_to_the_judge(tmp_path: Path, 
     settings = Settings(
         _env_file=None,
         github_project_token="ghp_example",
-        judge_rules_file=rules_file,
+        github_project_owner="OtherOwner",
+        github_project_number=42,
         llm_provider="lmstudio",
         lmstudio_model="qwen/qwen3-8b",
+        judge_rules_file=rules_file,
     )
     fake_client = _FakeProjectClient(_project(), [])
-    captured: dict[str, object] = {}
+    sentinel_lm = object()
+    built_settings: list[Settings] = []
 
-    class _FakeJudge:
-        def __init__(self, *, lm: object, rules: object) -> None:
-            captured["lm"] = lm
-            captured["rules"] = rules
+    def _fake_build_lm(settings_arg: Settings) -> object:
+        built_settings.append(settings_arg)
+        return sentinel_lm
 
     monkeypatch.setattr("project_planner.service.project_client_from_settings", lambda settings: fake_client)
-    monkeypatch.setattr("project_planner.service.ItemQualityJudge", _FakeJudge)
+    monkeypatch.setattr(reviewers_module, "build_lm", _fake_build_lm)
 
     service = service_from_settings(settings)
+    assert built_settings == [settings]
 
-    assert isinstance(service, BacklogService)
-    rules = captured["rules"]
-    assert getattr(rules, "ids", None) == ("custom",)
+    rules_file.write_text(
+        "rules:\n  - id: changed\n    title: Changed\n    instruction: Changed instruction.\n",
+        encoding="utf-8",
+    )
+    item = _item("7", "A good item", "Backlog", body="Body text")
+    review = service.review_item(item)
+    refinement = service.refine_item(item, (ConversationMessage(role="user", content="Clarify the goal."),))
+
+    assert built_settings == [settings]
+    assert review.item == item
+    assert review.assessment.is_well_written is True
+    assert refinement.status.is_ready is True
+    assert boundary.contexts == [{"lm": sentinel_lm}, {"lm": sentinel_lm}]
+    assert len(boundary.signatures) == 2
+    assert all("Check custom." in signature.instructions for signature in boundary.signatures)
+    assert all("Changed instruction." not in signature.instructions for signature in boundary.signatures)
+
+
+def test_service_from_settings_checks_rules_before_missing_llm_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules_file = tmp_path / "rules.yaml"
+    rules_file.write_text("rules: [\n", encoding="utf-8")
+    settings = Settings(
+        _env_file=None,
+        github_project_token="ghp_example",
+        judge_rules_file=rules_file,
+        llm_provider="openrouter",
+        openrouter_api_key=None,
+        openrouter_model="anthropic/claude-sonnet-5.6",
+    )
+    fake_client = _FakeProjectClient(_project(), [])
+    monkeypatch.setattr("project_planner.service.project_client_from_settings", lambda settings: fake_client)
+
+    with pytest.raises(JudgeRulesError, match="Invalid YAML"):
+        service_from_settings(settings)
+
+
+def test_service_from_settings_judge_injection_bypasses_the_assembly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    missing_rules = tmp_path / "missing-rules.yaml"
+    settings = Settings(_env_file=None, github_project_token="ghp_example", judge_rules_file=missing_rules)
+    fake_client = _FakeProjectClient(_project(), [])
+    monkeypatch.setattr("project_planner.service.project_client_from_settings", lambda settings: fake_client)
+    judge = _FakeJudge()
+
+    service = service_from_settings(settings, judge=judge)
+    review = service.review_item(_item("7", "A good item", "Backlog", body="Body text"))
+
+    assert review.assessment.is_well_written is True
+    assert judge.calls == [{"title": "A good item", "description": "Body text"}]
+    with pytest.raises(RefinementError, match="not configured"):
+        service.refine_item(_item("7", "A good item", "Backlog"), (ConversationMessage(role="user", content="Clarify."),))
+
+
+def test_service_from_settings_accepts_refiner_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = Settings(_env_file=None, github_project_token="ghp_example")
+    fake_client = _FakeProjectClient(_project(), [])
+    monkeypatch.setattr("project_planner.service.project_client_from_settings", lambda settings: fake_client)
+    refiner = _FakeRefiner()
+
+    service = service_from_settings(settings, judge=_FakeJudge(), refiner=refiner)
+    item = _item("7", "Vague item", "Backlog", body="Body text")
+    messages = (ConversationMessage(role="user", content="Clarify the goal."),)
+    result = service.refine_item(item, messages)
+
+    assert result.message == "What should happen on timeout?"
+    assert refiner.calls == [{"title": "Vague item", "description": "Body text", "messages": messages}]
 
 
 def test_service_from_settings_reports_invalid_rules_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
