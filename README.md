@@ -71,8 +71,8 @@ To switch providers, change `LLM_PROVIDER` and the corresponding model in `.env`
 
 ## Command line
 
-The CLI is built with [Click](https://click.palletsprojects.com/) (`src/project_planner/cli.py`) and exposes two
-commands (`check` and `review`). Run `uv run project-planner --help` or `uv run project-planner <command> --help`
+The CLI is built with [Click](https://click.palletsprojects.com/) (`src/project_planner/cli.py`) and exposes three
+commands (`check`, `review`, and `serve`). Run `uv run project-planner --help` or `uv run project-planner <command> --help`
 for usage details.
 
 ## Checking the setup
@@ -104,9 +104,57 @@ uv run project-planner review
    suggested rewrite.
 
 The service (`BacklogService` and the structured `ReviewReport` / `ItemReview` dataclasses)
-contains no CLI or rendering code, so a future graphical frontend can call the same methods
-(`list_backlog_items()`, `review_item()`, `review_backlog(progress=...)`) while the CLI is
-just one presentation layer.
+contains no CLI or rendering code, so the browser frontend calls the same methods
+(`get_project()`, `list_backlog_items()`, `review_item()`, and `review_backlog(progress=..., on_start=...)`)
+while the CLI is just one presentation layer.
 
 Exit codes for `review`: `0` the review completed (even if items need work), `1` a GitHub or
 LLM call failed, `2` configuration is missing.
+
+## Browser frontend
+
+```bash
+uv run project-planner serve            # http://127.0.0.1:8000
+uv run project-planner serve --port 9000
+```
+
+`serve` starts a [FastAPI](https://fastapi.tiangolo.com/) server with a dependency-free
+HTML/CSS/JavaScript dashboard (no Node build step). The page lets you:
+
+- See board metadata and the items currently in `Backlog` and `Ready`.
+- Filter by status, verdict (`Needs work`, `Well written`, `Not reviewed`), or free-text search,
+  and sort by quality score.
+- Review a single item or the whole backlog. Review-all streams results as they arrive and has
+  a progress bar and a Stop button.
+- Read the verdict, 1–5 score, feedback, and suggested rewrite for each item, and copy a
+  suggestion with one click.
+
+Results are kept in the browser's `localStorage` and are invalidated automatically when an
+item's title or description changes. The frontend is read-only: it never writes suggestions
+back to GitHub. Reading the board only needs `GITHUB_PROJECT_TOKEN`; the LLM is configured
+lazily on the first review, so a missing LLM key does not stop you from browsing items.
+
+The web code lives in `src/project_planner/web/`:
+
+- `app.py` — `create_app()` builds the FastAPI app, JSON endpoints, the SSE review stream, and
+  the lazily constructed quality judge.
+- `serialization.py` — converts service dataclasses to JSON and maps backend errors to
+  readable error payloads.
+- `static/` — `index.html`, `styles.css`, and `app.js`.
+
+API endpoints (interactive docs at `/api/docs`):
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/config` | Secret-free summary of the configured board, repo, LLM, and token status |
+| `GET /api/board` | Board metadata, review columns, and backlog/Ready items |
+| `POST /api/items/review` | Review one item supplied as JSON; returns `{item, assessment}` |
+| `GET /api/reviews/stream` | Server-Sent Events stream for reviewing the whole backlog |
+
+The stream emits `start` (project, columns, items, total), `review` (one item review), `done`
+(counts), and `failed` (an error payload) events.
+
+The server has no authentication and uses the credentials in `.env`, so it binds to
+`127.0.0.1` by default; only pass `--host 0.0.0.0` on a network you trust. Review endpoints
+reject cross-site browser requests (`Sec-Fetch-Site`) so another website cannot spend your
+LLM credits through a local server.

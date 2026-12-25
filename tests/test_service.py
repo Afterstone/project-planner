@@ -85,6 +85,29 @@ def _service(
     return BacklogService(client, judge, owner="Afterstone", number=11, columns=columns), client, judge
 
 
+def test_get_project_delegates_to_project_client() -> None:
+    service, client, _ = _service([])
+
+    project = service.get_project()
+
+    assert project == _project()
+    assert client.project_calls == [("Afterstone", 11)]
+
+
+def test_review_backlog_reports_start_before_the_first_review() -> None:
+    items = [_item("1", "A good item", "Backlog"), _item("2", "A vague item", "Ready")]
+    service, _, judge = _service(items)
+    started: list[tuple[str, tuple[str, ...], int]] = []
+
+    report = service.review_backlog(
+        on_start=lambda project, start_items: started.append((project.title, tuple(item.id for item in start_items), len(judge.calls)))
+    )
+
+    assert started == [("project-planner", ("1", "2"), 0)]
+    assert [review.item.id for review in report.items] == ["1", "2"]
+    assert len(judge.calls) == 2
+
+
 def test_list_backlog_items_fetches_every_item_and_filters_columns() -> None:
     items = [
         _item("1", "Backlog item", "Backlog"),

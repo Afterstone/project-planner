@@ -1,7 +1,7 @@
 """Shared application service for reviewing GitHub backlog items.
 
-The CLI and any future graphical frontend talk to this module instead of calling GitHub
-or DSPy directly. It returns structured dataclasses and performs no presentation itself.
+The CLI and the browser frontend talk to this module instead of calling GitHub or DSPy
+directly. It returns structured dataclasses and performs no presentation itself.
 """
 
 from __future__ import annotations
@@ -81,9 +81,9 @@ class ReviewReport:
 class BacklogService:
     """Fetch backlog items and review their descriptions with DSPy.
 
-    The service has no CLI or UI code: the CLI and a future graphical frontend both call
-    :meth:`list_backlog_items`, :meth:`review_item`, and :meth:`review_backlog`, then
-    render the returned dataclasses however they like.
+    The service has no CLI or UI code: the CLI and the browser frontend both call
+    :meth:`get_project`, :meth:`list_backlog_items`, :meth:`review_item`, and
+    :meth:`review_backlog`, then render the returned dataclasses however they like.
     """
 
     def __init__(
@@ -113,6 +113,10 @@ class BacklogService:
     def columns(self) -> tuple[str, ...]:
         return self._columns
 
+    def get_project(self) -> ProjectInfo:
+        """Return metadata for the configured board."""
+        return self._project_client.get_project(self._owner, self._number)
+
     def list_backlog_items(self) -> tuple[ProjectItem, ...]:
         """Return every board item whose status is one of the configured columns."""
         items = self._project_client.get_project_items(self._owner, self._number)
@@ -123,14 +127,23 @@ class BacklogService:
         assessment = self._judge.judge(title=item.title, description=item.body)
         return ItemReview(item=item, assessment=assessment)
 
-    def review_backlog(self, *, progress: Callable[[ItemReview], None] | None = None) -> ReviewReport:
+    def review_backlog(
+        self,
+        *,
+        progress: Callable[[ItemReview], None] | None = None,
+        on_start: Callable[[ProjectInfo, tuple[ProjectItem, ...]], None] | None = None,
+    ) -> ReviewReport:
         """Review every item in the configured columns.
 
-        ``progress`` (if given) is called with each completed :class:`ItemReview`, which lets
-        a UI stream results while the LLM calls run.
+        ``on_start`` (if given) is called with the project and the items about to be reviewed
+        before the first LLM call, which lets a UI show progress totals. ``progress`` (if
+        given) is called with each completed :class:`ItemReview`, which lets a UI stream
+        results while the LLM calls run.
         """
         project = self._project_client.get_project(self._owner, self._number)
         items = self.list_backlog_items()
+        if on_start is not None:
+            on_start(project, items)
         reviews: list[ItemReview] = []
         for item in items:
             review = self.review_item(item)

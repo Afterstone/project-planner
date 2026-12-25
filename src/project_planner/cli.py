@@ -10,6 +10,8 @@ from pydantic import SecretStr
 
 from project_planner.config import Settings, get_settings
 from project_planner.github import (
+    PROJECT_ACCESS_HINT,
+    REPO_ACCESS_HINT,
     GitHubAccessError,
     GitHubAuthError,
     GitHubError,
@@ -18,15 +20,6 @@ from project_planner.github import (
 )
 from project_planner.llm import LLMConfigError, build_lm, describe_llm
 from project_planner.service import ItemReview, service_from_settings
-
-_PROJECT_ACCESS_HINT = (
-    "Fine-grained PATs cannot access Projects owned by a user account. "
-    "For a user-owned board, use a classic PAT with the 'project' scope (add 'repo' if items come from private "
-    "repositories), or a token from `gh auth login`. For an organization-owned board, the fine-grained PAT needs "
-    "the organization 'Projects' permission."
-)
-
-_REPO_ACCESS_HINT = "The fine-grained token needs access to this repository with 'Issues: Read'. Check GITHUB_REPO_TOKEN and GITHUB_REPO in .env."
 
 
 def _is_set(secret: SecretStr | None) -> bool:
@@ -61,7 +54,7 @@ def _check_github_project(settings: Settings) -> int:
         return 2
     except GitHubAccessError as exc:
         click.echo(f"GitHub project : FAILED — {exc}", err=True)
-        click.echo(f"  {_PROJECT_ACCESS_HINT}", err=True)
+        click.echo(f"  {PROJECT_ACCESS_HINT}", err=True)
         return 1
     except GitHubError as exc:
         click.echo(f"GitHub project : FAILED — {exc}", err=True)
@@ -82,7 +75,7 @@ def _check_github_repo(settings: Settings) -> int:
         return 2
     except GitHubAccessError as exc:
         click.echo(f"GitHub repo    : FAILED — {exc}", err=True)
-        click.echo(f"  {_REPO_ACCESS_HINT}", err=True)
+        click.echo(f"  {REPO_ACCESS_HINT}", err=True)
         return 1
     except GitHubError as exc:
         click.echo(f"GitHub repo    : FAILED — {exc}", err=True)
@@ -139,7 +132,7 @@ def _report_review_error(exc: Exception) -> int:
         return 2
     if isinstance(exc, GitHubAccessError):
         click.echo(f"GitHub project : FAILED — {exc}", err=True)
-        click.echo(f"  {_PROJECT_ACCESS_HINT}", err=True)
+        click.echo(f"  {PROJECT_ACCESS_HINT}", err=True)
         return 1
     if isinstance(exc, GitHubError):
         click.echo(f"GitHub project : FAILED — {exc}", err=True)
@@ -218,6 +211,19 @@ def check(ctx: click.Context, *, offline: bool) -> None:
 def review(ctx: click.Context) -> None:
     """Review Backlog and Ready item descriptions with DSPy and report writing quality."""
     ctx.exit(_cmd_review(get_settings()))
+
+
+@cli.command()
+@click.option("--host", default="127.0.0.1", show_default=True, help="Interface to bind.")
+@click.option("--port", default=8000, type=click.IntRange(1, 65535), show_default=True, help="Port to listen on.")
+def serve(host: str, port: int) -> None:
+    """Serve the browser frontend locally."""
+    import uvicorn  # noqa: PLC0415
+
+    from project_planner.web import create_app  # noqa: PLC0415
+
+    click.echo(f"project-planner web UI: http://{host}:{port}")
+    uvicorn.run(create_app(get_settings()), host=host, port=port)
 
 
 def main(argv: Sequence[str] | None = None) -> None:

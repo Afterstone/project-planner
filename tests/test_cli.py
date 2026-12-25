@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
+import uvicorn
 from click.testing import CliRunner, Result
+from fastapi import FastAPI
 
 from project_planner import cli
 from project_planner.config import Settings
@@ -326,6 +328,48 @@ def test_no_command_prints_help() -> None:
     assert "Usage: project-planner" in result.stdout
     assert "check" in result.stdout
     assert "review" in result.stdout
+    assert "serve" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected_host", "expected_port"),
+    [
+        (["serve"], "127.0.0.1", 8000),
+        (["serve", "--host", "0.0.0.0", "--port", "9001"], "0.0.0.0", 9001),
+    ],
+)
+def test_serve_starts_uvicorn_with_the_web_app(
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    expected_host: str,
+    expected_port: int,
+) -> None:
+    settings = _settings()
+    calls: list[dict[str, object]] = []
+
+    def _fake_run(app: object, *, host: str, port: int) -> None:
+        calls.append({"app": app, "host": host, "port": port})
+
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(uvicorn, "run", _fake_run)
+
+    result = _invoke(argv)
+
+    assert result.exit_code == 0
+    assert f"http://{expected_host}:{expected_port}" in result.stdout
+    assert len(calls) == 1
+    assert calls[0]["host"] == expected_host
+    assert calls[0]["port"] == expected_port
+    app = calls[0]["app"]
+    assert isinstance(app, FastAPI)
+    assert app.title == "project-planner"
+
+
+def test_serve_rejects_invalid_port() -> None:
+    result = _invoke(["serve", "--port", "70000"])
+
+    assert result.exit_code == 2
+    assert "Invalid value for '--port'" in result.stderr
 
 
 def test_command_help_describes_options() -> None:
