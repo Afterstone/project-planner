@@ -126,6 +126,7 @@ def test_get_project_parses_board_metadata() -> None:
     payload = cast("dict[str, object]", call["json"])
     assert call["url"] == GRAPHQL_URL
     assert call["headers"] == {"Authorization": "Bearer test-token"}
+    assert call["timeout"] == 20.0
     assert isinstance(payload["query"], str)
     assert payload["variables"] == {"owner": "Afterstone", "number": 11}
 
@@ -214,6 +215,21 @@ def test_get_repository_fetches_metadata_and_verifies_issue_access() -> None:
         "X-GitHub-Api-Version": "2022-11-28",
     }
     assert session.get_calls[1]["params"] == {"state": "all", "per_page": 1}
+    assert [call["timeout"] for call in session.get_calls] == [20.0, 20.0]
+
+
+def test_client_forwards_configured_timeout_to_graphql_and_rest() -> None:
+    session = _FakeSession(
+        post_response=_FakeResponse(200, {"data": {}}),
+        get_responses=[_FakeResponse(200, _REPO_PAYLOAD)],
+    )
+    client = GitHubClient("test-token", session=cast("requests.Session", session), timeout=5.0)
+
+    client.graphql("query { viewer { login } }")
+    client.rest_get("/repos/Afterstone/project-planner")
+
+    assert session.post_calls[0]["timeout"] == 5.0
+    assert session.get_calls[0]["timeout"] == 5.0
 
 
 def test_get_repository_reports_missing_issue_permission() -> None:

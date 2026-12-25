@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import queue
+import threading
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,7 +24,7 @@ from project_planner.github import (
     ProjectInfo,
     ProjectItem,
 )
-from project_planner.judge_rules import RuleFileError
+from project_planner.judge_rules import JudgeRuleSet, RuleFileError
 from project_planner.llm import LLMConfigError
 from project_planner.quality import QualityAssessment, QualityReviewError
 from project_planner.refinement import (
@@ -215,6 +220,28 @@ def _sse_events(body: str) -> list[tuple[str, dict[str, object]]]:
                 data.append(line.removeprefix("data:").strip())
         events.append((name, json.loads("\n".join(data))))
     return events
+
+
+def _collect_stream_bounded(stream: Iterator[str], *, timeout: float = 2.0) -> list[str]:
+    chunks: list[str] = []
+    errors: list[Exception] = []
+    done = threading.Event()
+
+    def consume() -> None:
+        try:
+            chunks.extend(stream)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            done.set()
+
+    consumer = threading.Thread(target=consume, daemon=True)
+    consumer.start()
+    assert done.wait(timeout), f"review event stream did not finish within {timeout}s"
+    consumer.join(timeout)
+    if errors:
+        raise errors[0]
+    return chunks
 
 
 def test_index_serves_frontend_page() -> None:
@@ -457,6 +484,64 @@ def test_refine_item_maps_errors(error: Exception, status: int, code: str, messa
     assert response.json() == {"error": {"code": code, "message": message, "hint": ""}}
 
 
+def test_review_event_stream_starts_configured_daemon_worker_and_finishes(monkeypatch: pytest.MonkeyPatch) -> None:
+    items = (_item("1", "A good item", "Backlog"),)
+    service = _FakeService(items=items)
+    real_thread = threading.Thread
+    captured: dict[str, object] = {}
+
+    class _RecordingThread:
+        def __init__(
+            self,
+            *,
+            target: object,
+            args: object,
+            name: str | None = None,
+            daemon: bool | None = None,
+        ) -> None:
+            captured.update({"target": target, "args": args, "name": name, "daemon": daemon})
+            assert target is web_app._run_review
+            assert isinstance(args, tuple)
+            self._thread = real_thread(
+                target=cast("Callable[..., object]", target),
+                args=cast("tuple[object, ...]", args),
+                name=name,
+                daemon=daemon,
+            )
+
+        def start(self) -> None:
+            self._thread.start()
+
+    def factory() -> _FakeService:
+        return service
+
+    monkeypatch.setattr(web_app, "threading", SimpleNamespace(Thread=_RecordingThread, Event=threading.Event))
+
+    chunks = _collect_stream_bounded(web_app._review_event_stream(factory))
+
+    events = _sse_events("".join(chunks))
+    assert [name for name, _ in events] == ["start", "review", "done"]
+    assert captured["target"] is web_app._run_review
+    assert captured["daemon"] is True
+    assert captured["name"] == "project-planner-review"
+    args = cast("tuple[object, ...]", captured["args"])
+    assert len(args) == 3
+    assert args[0] is factory
+    assert isinstance(args[1], queue.Queue)
+    assert isinstance(args[2], threading.Event)
+
+
+def test_review_event_stream_reports_failed_worker_within_timeout() -> None:
+    error = LLMConfigError("OPENROUTER_API_KEY is not set.")
+
+    def factory() -> _FakeService:
+        raise error
+
+    chunks = _collect_stream_bounded(web_app._review_event_stream(factory))
+
+    assert _sse_events("".join(chunks)) == [("failed", {"error": {"code": "llm_config", "message": str(error), "hint": ""}})]
+
+
 def test_review_stream_emits_start_review_and_done_events() -> None:
     items = (_item("1", "A good item", "Backlog"), _item("2", "A vague item", "Ready"))
     client = _client(_FakeService(items=items))
@@ -551,12 +636,15 @@ def test_lazy_judge_builds_lm_only_on_first_review(monkeypatch: pytest.MonkeyPat
         QualityAssessment(is_well_written=False, score=2, feedback="Vague.", suggested_description="Clarify."),
     ]
 
+    calls: list[dict[str, object]] = []
+
     class _FakeJudge:
         def __init__(self, *, lm: object, rules: object) -> None:
             self._lm = lm
             self._rules = rules
 
         def judge(self, *, title: str, description: str) -> QualityAssessment:
+            calls.append({"title": title, "description": description})
             return assessments.pop(0)
 
     def _fake_build_lm(settings: object) -> object:
@@ -576,6 +664,46 @@ def test_lazy_judge_builds_lm_only_on_first_review(monkeypatch: pytest.MonkeyPat
     assert first.is_well_written is True
     assert second.is_well_written is False
     assert len(built) == 1
+    assert calls == [
+        {"title": "First", "description": "One"},
+        {"title": "Second", "description": "Two"},
+    ]
+
+
+def test_lazy_judge_uses_configured_rules_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules_file = tmp_path / "judge_rules.yaml"
+    rules_file.write_text(
+        "rules:\n  - id: custom-web-judge\n    title: Custom web judge\n    instruction: Check the custom web rule.\n",
+        encoding="utf-8",
+    )
+    settings = _settings(judge_rules_file=rules_file)
+    captured: dict[str, object] = {}
+    loaded_paths: list[Path | str | None] = []
+    real_load_rule_set = web_app.load_rule_set
+
+    class _RecordingJudge:
+        def __init__(self, *, lm: object, rules: object) -> None:
+            captured["lm"] = lm
+            captured["rules"] = rules
+
+        def judge(self, *, title: str, description: str) -> QualityAssessment:
+            return QualityAssessment(is_well_written=True, score=5, feedback="Clear.", suggested_description="")
+
+    def _recording_load_rule_set(path: Path | str | None = None) -> JudgeRuleSet:
+        loaded_paths.append(path)
+        return real_load_rule_set(path)
+
+    monkeypatch.setattr(web_app, "load_rule_set", _recording_load_rule_set)
+    monkeypatch.setattr(web_app, "build_lm", lambda settings: object())
+    monkeypatch.setattr(web_app, "ItemQualityJudge", _RecordingJudge)
+
+    judge = LazyQualityJudge(settings)
+    assessment = judge.judge(title="Item", description="Body")
+
+    assert assessment.is_well_written is True
+    assert loaded_paths == [rules_file]
+    rules = captured["rules"]
+    assert getattr(rules, "ids", None) == ("custom-web-judge",)
 
 
 def test_lazy_refiner_builds_lm_only_on_first_conversation_turn(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -591,12 +719,15 @@ def test_lazy_refiner_builds_lm_only_on_first_conversation_turn(monkeypatch: pyt
         ),
     ]
 
+    calls: list[dict[str, object]] = []
+
     class _FakeRefiner:
         def __init__(self, *, lm: object, rules: object) -> None:
             self._lm = lm
             self._rules = rules
 
         def refine(self, *, title: str, description: str, messages: object) -> RefinementResult:
+            calls.append({"title": title, "description": description, "messages": messages})
             return results.pop(0)
 
     def _fake_build_lm(settings: object) -> object:
@@ -617,6 +748,53 @@ def test_lazy_refiner_builds_lm_only_on_first_conversation_turn(monkeypatch: pyt
     assert first.message == "First reply"
     assert second.status.is_ready is True
     assert len(built) == 1
+    assert calls == [
+        {"title": "First", "description": "One", "messages": messages},
+        {"title": "Second", "description": "Two", "messages": messages},
+    ]
+
+
+def test_lazy_refiner_uses_configured_rules_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules_file = tmp_path / "refinement_rules.yaml"
+    rules_file.write_text(
+        "rules:\n  - id: custom-web-refiner\n    title: Custom web refiner\n    instruction: Check the custom refinement rule.\n",
+        encoding="utf-8",
+    )
+    settings = _settings(judge_rules_file=rules_file)
+    captured: dict[str, object] = {}
+    loaded_paths: list[Path | str | None] = []
+    real_load_rule_set = web_app.load_rule_set
+
+    class _RecordingRefiner:
+        def __init__(self, *, lm: object, rules: object) -> None:
+            captured["lm"] = lm
+            captured["rules"] = rules
+
+        def refine(self, *, title: str, description: str, messages: object) -> RefinementResult:
+            return RefinementResult(
+                message="What should happen next?",
+                status=RefinementStatus(is_ready=False, score=3, open_questions=("What should happen next?",), suggested_description=""),
+            )
+
+    def _recording_load_rule_set(path: Path | str | None = None) -> JudgeRuleSet:
+        loaded_paths.append(path)
+        return real_load_rule_set(path)
+
+    monkeypatch.setattr(web_app, "load_rule_set", _recording_load_rule_set)
+    monkeypatch.setattr(web_app, "build_lm", lambda settings: object())
+    monkeypatch.setattr(web_app, "ItemRefiner", _RecordingRefiner)
+
+    refiner = LazyRefiner(settings)
+    result = refiner.refine(
+        title="Item",
+        description="Body",
+        messages=[ConversationMessage(role="user", content="Clarify")],
+    )
+
+    assert result.message == "What should happen next?"
+    assert loaded_paths == [rules_file]
+    rules = captured["rules"]
+    assert getattr(rules, "ids", None) == ("custom-web-refiner",)
 
 
 def test_board_loads_without_llm_credentials_and_review_reports_missing_config(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -634,6 +812,59 @@ def test_board_loads_without_llm_credentials_and_review_reports_missing_config(m
     assert review.status_code == 503
     assert review.json()["error"]["code"] == "llm_config"
     assert "OPENROUTER_API_KEY" in review.json()["error"]["message"]
+
+
+def test_default_service_factory_wires_refiner_for_refine_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules_file = tmp_path / "judge_rules.yaml"
+    rules_file.write_text(
+        "rules:\n  - id: custom-default-refiner\n    title: Custom default refiner\n    instruction: Check the custom default rule.\n",
+        encoding="utf-8",
+    )
+    settings = _settings(judge_rules_file=rules_file)
+    fake_client = _FakeProjectClient(_project(), ())
+    sentinel_lm = object()
+    refine_calls: list[dict[str, object]] = []
+
+    class _StubRefiner:
+        def __init__(self, *, lm: object, rules: object) -> None:
+            assert lm is sentinel_lm
+            assert getattr(rules, "ids", None) == ("custom-default-refiner",)
+
+        def refine(self, *, title: str, description: str, messages: object) -> RefinementResult:
+            refine_calls.append({"title": title, "description": description, "messages": messages})
+            return RefinementResult(
+                message="What should happen on timeout?",
+                status=RefinementStatus(
+                    is_ready=False,
+                    score=3,
+                    open_questions=("What should happen on timeout?",),
+                    suggested_description="",
+                ),
+            )
+
+    monkeypatch.setattr(web_app, "project_client_from_settings", lambda settings: fake_client)
+    monkeypatch.setattr(web_app, "build_lm", lambda settings: sentinel_lm)
+    monkeypatch.setattr(web_app, "ItemRefiner", _StubRefiner)
+    client = TestClient(create_app(settings=settings))
+    item = _item("7", "A vague item", "Backlog", body="Search is slow.")
+    messages = [ConversationMessage(role="user", content="Find customers by email quickly.")]
+
+    response = client.post(
+        "/api/items/refine",
+        json={**_item_json(item), "messages": [{"role": "user", "content": "Find customers by email quickly."}]},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "message": {"role": "assistant", "content": "What should happen on timeout?"},
+        "status": {
+            "is_ready": False,
+            "score": 3,
+            "open_questions": ["What should happen on timeout?"],
+            "suggested_description": "",
+        },
+    }
+    assert refine_calls == [{"title": "A vague item", "description": "Search is slow.", "messages": messages}]
 
 
 def test_default_service_factory_uses_configured_owner_and_board(monkeypatch: pytest.MonkeyPatch) -> None:

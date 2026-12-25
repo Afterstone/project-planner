@@ -117,6 +117,37 @@ def test_judge_rejects_invalid_boolean() -> None:
         judge.judge(title="Item", description="Description")
 
 
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        (True, True),
+        (False, False),
+        ("true", True),
+        (" TRUE ", True),
+        ("yes", True),
+        (" YES ", True),
+        ("1", True),
+        ("false", False),
+        (" FALSE ", False),
+        ("no", False),
+        (" No ", False),
+        ("0", False),
+    ],
+)
+def test_judge_coerces_well_written_boolean_truth_table(raw_value: object, expected: bool) -> None:
+    prediction = SimpleNamespace(
+        is_well_written=raw_value,
+        score=3,
+        feedback="Feedback",
+        suggested_description="Suggestion",
+    )
+    judge = ItemQualityJudge(predictor=_FakePredictor(prediction))
+
+    assessment = judge.judge(title="Item", description="Description")
+
+    assert assessment.is_well_written is expected
+
+
 def test_judge_rejects_incomplete_prediction() -> None:
     prediction = SimpleNamespace(is_well_written=True, score=3, feedback="Feedback")
     judge = ItemQualityJudge(predictor=_FakePredictor(prediction))
@@ -194,3 +225,4 @@ def test_judge_uses_lm_context_when_lm_is_given(monkeypatch: pytest.MonkeyPatch)
 
     assert assessment.score == 5
     assert contexts == [{"lm": lm}]
+    assert predictor.calls == [{"title": "Item", "description": "Description"}]
