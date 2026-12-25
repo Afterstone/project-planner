@@ -19,6 +19,7 @@ from project_planner.github import (
     filter_items_by_status,
     project_client_from_settings,
 )
+from project_planner.judge_rules import load_rule_set
 from project_planner.llm import build_lm
 from project_planner.quality import ItemQualityJudge, QualityAssessment
 
@@ -158,7 +159,7 @@ def service_from_settings(settings: Settings | None = None, *, judge: QualityJud
     settings = settings or get_settings()
     project_client = project_client_from_settings(settings)
     if judge is None:
-        judge = ItemQualityJudge(lm=build_lm(settings))
+        judge = ItemQualityJudge(lm=build_lm(settings), rules=load_rule_set(settings.judge_rules_file))
     return BacklogService(
         project_client,
         judge,

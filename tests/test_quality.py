@@ -8,6 +8,7 @@ from typing import Any
 import dspy
 import pytest
 
+from project_planner.judge_rules import JudgeRule, JudgeRuleSet, render_instructions
 from project_planner.quality import ItemQualityJudge, QualityAssessment, QualityReviewError
 
 
@@ -122,6 +123,53 @@ def test_judge_rejects_incomplete_prediction() -> None:
 
     with pytest.raises(QualityReviewError, match="incomplete quality review"):
         judge.judge(title="Item", description="Description")
+
+
+def test_judge_builds_default_predictor_from_rendered_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[Any] = []
+    custom_rules = JudgeRuleSet(
+        (
+            JudgeRule(id="active-rule", title="Active rule", instruction="Require an owner."),
+            JudgeRule(id="disabled-rule", title="Disabled rule", instruction="Never shown.", enabled=False),
+        )
+    )
+
+    class _FakePredict:
+        def __init__(self, signature: dspy.Signature) -> None:
+            captured.append(signature)
+
+        def __call__(self, **kwargs: object) -> object:
+            return dspy.Prediction(is_well_written=True, score=5, feedback="Good", suggested_description="")
+
+    monkeypatch.setattr(dspy, "Predict", _FakePredict)
+
+    judge = ItemQualityJudge(rules=custom_rules)
+    judge.judge(title="Item", description="Description")
+
+    assert judge.rules == custom_rules
+    assert len(captured) == 1
+    assert captured[0].instructions == render_instructions(custom_rules)
+    assert "Active rule: Require an owner." in captured[0].instructions
+    assert "Disabled rule" not in captured[0].instructions
+
+
+def test_judge_uses_default_rules_when_rules_are_not_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[Any] = []
+
+    class _FakePredict:
+        def __init__(self, signature: dspy.Signature) -> None:
+            captured.append(signature)
+
+        def __call__(self, **kwargs: object) -> object:
+            return dspy.Prediction(is_well_written=True, score=5, feedback="Good", suggested_description="")
+
+    monkeypatch.setattr(dspy, "Predict", _FakePredict)
+
+    judge = ItemQualityJudge()
+    judge.judge(title="Item", description="Description")
+
+    assert judge.rules.ids == ("clear-problem-or-goal", "expected-behaviour-or-criteria", "sufficient-scope")
+    assert "Problem or goal" in captured[0].instructions
 
 
 def test_judge_uses_lm_context_when_lm_is_given(monkeypatch: pytest.MonkeyPatch) -> None:

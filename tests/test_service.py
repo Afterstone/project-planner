@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from project_planner.config import Settings
 from project_planner.github import GitHubAuthError, ProjectInfo, ProjectItem
+from project_planner.judge_rules import JudgeRulesError
 from project_planner.quality import QualityAssessment
 from project_planner.service import BacklogService, service_from_settings
 
@@ -220,6 +223,54 @@ def test_service_from_settings_builds_lm_judge_when_not_injected(monkeypatch: py
     assert isinstance(service, BacklogService)
     assert service.owner == "Afterstone"
     assert service.number == 11
+
+
+def test_service_from_settings_passes_loaded_rules_to_the_judge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules_file = tmp_path / "rules.yaml"
+    rules_file.write_text(
+        "rules:\n  - id: custom\n    title: Custom\n    instruction: Check custom.\n",
+        encoding="utf-8",
+    )
+    settings = Settings(
+        _env_file=None,
+        github_project_token="ghp_example",
+        judge_rules_file=rules_file,
+        llm_provider="lmstudio",
+        lmstudio_model="qwen/qwen3-8b",
+    )
+    fake_client = _FakeProjectClient(_project(), [])
+    captured: dict[str, object] = {}
+
+    class _FakeJudge:
+        def __init__(self, *, lm: object, rules: object) -> None:
+            captured["lm"] = lm
+            captured["rules"] = rules
+
+    monkeypatch.setattr("project_planner.service.project_client_from_settings", lambda settings: fake_client)
+    monkeypatch.setattr("project_planner.service.ItemQualityJudge", _FakeJudge)
+
+    service = service_from_settings(settings)
+
+    assert isinstance(service, BacklogService)
+    rules = captured["rules"]
+    assert getattr(rules, "ids", None) == ("custom",)
+
+
+def test_service_from_settings_reports_invalid_rules_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules_file = tmp_path / "rules.yaml"
+    rules_file.write_text("rules: [\n", encoding="utf-8")
+    settings = Settings(
+        _env_file=None,
+        github_project_token="ghp_example",
+        judge_rules_file=rules_file,
+        llm_provider="lmstudio",
+        lmstudio_model="qwen/qwen3-8b",
+    )
+    fake_client = _FakeProjectClient(_project(), [])
+    monkeypatch.setattr("project_planner.service.project_client_from_settings", lambda settings: fake_client)
+
+    with pytest.raises(JudgeRulesError, match="Invalid YAML"):
+        service_from_settings(settings)
 
 
 def test_service_from_settings_requires_project_token() -> None:

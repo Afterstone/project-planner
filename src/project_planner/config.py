@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     github_repo_token: SecretStr | None = None
     github_repo: str = "Afterstone/project-planner"
 
+    # Judge rules (optional YAML override; defaults to judge_rules.yaml in the project root)
+    judge_rules_file: Path | None = None
+
     # LLM (DSPy)
     llm_provider: LLMProvider = "openrouter"
     llm_temperature: float = Field(default=0.0, ge=0.0)

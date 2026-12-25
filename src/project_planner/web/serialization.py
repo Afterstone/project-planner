@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from project_planner.github import PROJECT_ACCESS_HINT, GitHubAccessError, GitHubAuthError, GitHubError, ProjectField, ProjectInfo, ProjectItem
+from project_planner.judge_rules import JudgeRulesError
 from project_planner.llm import LLMConfigError
 from project_planner.quality import QualityAssessment, QualityReviewError
 from project_planner.service import ItemReview, ReviewReport
@@ -78,6 +79,23 @@ def _error(code: str, message: str, hint: str = "") -> dict[str, object]:
     return {"error": {"code": code, "message": message, "hint": hint}}
 
 
+def _known_error_payload(exc: Exception) -> tuple[int, dict[str, object]] | None:
+    if isinstance(exc, GitHubError):
+        if isinstance(exc, GitHubAuthError):
+            status, code, hint = _HTTP_SERVICE_UNAVAILABLE, "github_auth", ""
+        elif isinstance(exc, GitHubAccessError):
+            status, code, hint = _HTTP_BAD_GATEWAY, "github_access", PROJECT_ACCESS_HINT
+        else:
+            status, code, hint = _HTTP_BAD_GATEWAY, "github_error", ""
+        return status, _error(code, str(exc), hint)
+    if isinstance(exc, (JudgeRulesError, LLMConfigError)):
+        code = "rules_error" if isinstance(exc, JudgeRulesError) else "llm_config"
+        return _HTTP_SERVICE_UNAVAILABLE, _error(code, str(exc))
+    if isinstance(exc, QualityReviewError):
+        return _HTTP_BAD_GATEWAY, _error("llm_error", str(exc))
+    return None
+
+
 def error_payload(exc: Exception) -> tuple[int, dict[str, object]]:
     """Return the HTTP status and JSON body describing an error raised by a backend call.
 
@@ -85,14 +103,7 @@ def error_payload(exc: Exception) -> tuple[int, dict[str, object]]:
     failed review, which keeps unexpected provider errors (for example an LLM authentication
     failure) readable in the browser instead of collapsing into a bare 500 response.
     """
-    if isinstance(exc, GitHubAuthError):
-        return _HTTP_SERVICE_UNAVAILABLE, _error("github_auth", str(exc))
-    if isinstance(exc, GitHubAccessError):
-        return _HTTP_BAD_GATEWAY, _error("github_access", str(exc), PROJECT_ACCESS_HINT)
-    if isinstance(exc, GitHubError):
-        return _HTTP_BAD_GATEWAY, _error("github_error", str(exc))
-    if isinstance(exc, LLMConfigError):
-        return _HTTP_SERVICE_UNAVAILABLE, _error("llm_config", str(exc))
-    if isinstance(exc, QualityReviewError):
-        return _HTTP_BAD_GATEWAY, _error("llm_error", str(exc))
+    known = _known_error_payload(exc)
+    if known is not None:
+        return known
     return _HTTP_BAD_GATEWAY, _error("review_failed", f"{type(exc).__name__}: {exc}")

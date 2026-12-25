@@ -8,6 +8,8 @@ from typing import Protocol, cast
 
 import dspy
 
+from project_planner.judge_rules import DEFAULT_RULE_SET, JudgeRuleSet, render_instructions
+
 __all__ = [
     "ItemQualityJudge",
     "ItemQualitySignature",
@@ -34,9 +36,8 @@ class QualityAssessment:
 class ItemQualitySignature(dspy.Signature):
     """Judge whether a GitHub backlog item is written clearly enough to start work.
 
-    A well-written item states the problem or goal, the expected behaviour or acceptance
-    criteria, and enough scope for a developer to act without guessing. Be strict but fair:
-    mark an item as well written only when it is clear, complete, and actionable.
+    The judge's actual instructions are generated from the active :class:`JudgeRuleSet`
+    (see :mod:`project_planner.judge_rules`) so rules can be updated without editing code.
     """
 
     title: str = dspy.InputField(desc="Title of the backlog item.")
@@ -109,11 +110,24 @@ class ItemQualityJudge:
     configuration untouched so the judge can be embedded in a long-lived frontend.
     """
 
-    def __init__(self, *, predictor: QualityPredictor | None = None, lm: dspy.LM | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        predictor: QualityPredictor | None = None,
+        lm: dspy.LM | None = None,
+        rules: JudgeRuleSet | None = None,
+    ) -> None:
+        self._rules = DEFAULT_RULE_SET if rules is None else rules
         if predictor is None:
-            predictor = cast("QualityPredictor", dspy.Predict(ItemQualitySignature))
+            signature = ItemQualitySignature.with_instructions(render_instructions(self._rules))
+            predictor = cast("QualityPredictor", dspy.Predict(signature))
         self._predictor = predictor
         self._lm = lm
+
+    @property
+    def rules(self) -> JudgeRuleSet:
+        """Return the rule set this judge was configured with."""
+        return self._rules
 
     def judge(self, *, title: str, description: str) -> QualityAssessment:
         """Judge an item's title and description and return a structured assessment."""

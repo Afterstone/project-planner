@@ -19,6 +19,7 @@ from project_planner.github import (
     ProjectInfo,
     ProjectItem,
 )
+from project_planner.judge_rules import RuleFileError
 from project_planner.llm import LLMConfigError
 from project_planner.quality import QualityAssessment, QualityReviewError
 from project_planner.service import ItemReview, ReviewReport
@@ -302,6 +303,7 @@ def test_review_item_endpoint_reviews_the_supplied_item() -> None:
     ("error", "status", "code", "message"),
     [
         (LLMConfigError("OPENROUTER_API_KEY is not set."), 503, "llm_config", "OPENROUTER_API_KEY is not set."),
+        (RuleFileError("Invalid YAML in judge rules file."), 503, "rules_error", "Invalid YAML in judge rules file."),
         (QualityReviewError("The LLM returned an invalid score: 'great'."), 502, "llm_error", "The LLM returned an invalid score: 'great'."),
         (RuntimeError("provider down"), 502, "review_failed", "RuntimeError: provider down"),
     ],
@@ -427,8 +429,9 @@ def test_lazy_judge_builds_lm_only_on_first_review(monkeypatch: pytest.MonkeyPat
     ]
 
     class _FakeJudge:
-        def __init__(self, *, lm: object) -> None:
+        def __init__(self, *, lm: object, rules: object) -> None:
             self._lm = lm
+            self._rules = rules
 
         def judge(self, *, title: str, description: str) -> QualityAssessment:
             return assessments.pop(0)

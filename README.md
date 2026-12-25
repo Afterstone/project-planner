@@ -23,6 +23,7 @@ All settings are read from environment variables, falling back to `.env` in the 
 | `GITHUB_PROJECT_NUMBER` | `11` | Project (v2) number |
 | `GITHUB_REPO_TOKEN` | — | Fine-grained PAT with repo access and `Issues: Read` |
 | `GITHUB_REPO` | `Afterstone/project-planner` | Repository used for issue/PR data (`owner/name`) |
+| `JUDGE_RULES_FILE` | `judge_rules.yaml` if present | Optional YAML file defining the LLM judge's rules |
 | `LLM_PROVIDER` | `openrouter` | `openrouter`, `lmstudio`, or `ollama` |
 | `LLM_TEMPERATURE` | `0.0` | Sampling temperature |
 | `LLM_MAX_TOKENS` | `2048` | Max response tokens |
@@ -71,8 +72,8 @@ To switch providers, change `LLM_PROVIDER` and the corresponding model in `.env`
 
 ## Command line
 
-The CLI is built with [Click](https://click.palletsprojects.com/) (`src/project_planner/cli.py`) and exposes three
-commands (`check`, `review`, and `serve`). Run `uv run project-planner --help` or `uv run project-planner <command> --help`
+The CLI is built with [Click](https://click.palletsprojects.com/) (`src/project_planner/cli.py`) and exposes four
+commands (`check`, `review`, `rules`, and `serve`). Run `uv run project-planner --help` or `uv run project-planner <command> --help`
 for usage details.
 
 ## Checking the setup
@@ -101,7 +102,8 @@ uv run project-planner review
 3. Reads each item's text description (issue/PR/draft body).
 4. Sends the title and description to the DSPy judge in `src/project_planner/quality.py`,
    which reports whether the item is well written, a 1–5 quality score, feedback, and a
-   suggested rewrite.
+   suggested rewrite. The judge's criteria come from the configurable rules domain described
+   below.
 
 The service (`BacklogService` and the structured `ReviewReport` / `ItemReview` dataclasses)
 contains no CLI or rendering code, so the browser frontend calls the same methods
@@ -110,6 +112,42 @@ while the CLI is just one presentation layer.
 
 Exit codes for `review`: `0` the review completed (even if items need work), `1` a GitHub or
 LLM call failed, `2` configuration is missing.
+
+## Judge rules
+
+The LLM judge's criteria live in a separate domain package, `src/project_planner/judge_rules/`,
+so business rules can be changed without touching the DSPy signature or review code:
+
+- `models.py` — immutable `JudgeRule`, ordered `JudgeRuleSet`, partial `RulePatch` updates, and
+  validation errors. Rule sets support safe programmatic changes (`with_rule`, `update`,
+  `without_rule`, and `apply([RulePatch(...), ...])`) that return new sets instead of mutating
+  shared state.
+- `defaults.py` — the built-in rules used when no rules file is present.
+- `loader.py` — reads and validates a YAML rules file, reporting file, rule index, and rule id
+  context for mistakes (unknown keys, missing fields, duplicate ids, invalid kebab-case ids,
+  no enabled rules).
+- `rendering.py` — renders enabled rules, in order, into the judge's DSPy instructions.
+
+By default, `judge_rules.yaml` in the project root defines the complete rule set. Edit it
+directly to change a rule, toggle it with `enabled: false`, add a new entry under `rules`, or
+delete an entry to remove it. Set `JUDGE_RULES_FILE` to use a different file; if no file is
+available, the built-in defaults apply.
+
+```yaml
+version: 1
+
+rules:
+  - id: clear-problem-or-goal
+    title: Problem or goal
+    instruction: The item states the problem or goal it addresses.
+    enabled: true
+```
+
+Inspect the active rules or catch a broken file before reviewing:
+
+```bash
+uv run project-planner rules
+```
 
 ## Browser frontend
 

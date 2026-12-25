@@ -18,6 +18,7 @@ def test_defaults() -> None:
     assert settings.github_project_number == 11
     assert settings.github_repo_token is None
     assert settings.github_repo == "Afterstone/project-planner"
+    assert settings.judge_rules_file is None
     assert settings.llm_provider == "openrouter"
     assert settings.llm_temperature == 0.0
     assert settings.llm_max_tokens == 2048

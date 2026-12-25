@@ -18,6 +18,7 @@ from project_planner.github import (
     project_client_from_settings,
     repo_client_from_settings,
 )
+from project_planner.judge_rules import JudgeRulesError, load_rule_set, resolve_rules_path
 from project_planner.llm import LLMConfigError, build_lm, describe_llm
 from project_planner.service import ItemReview, service_from_settings
 
@@ -144,8 +145,13 @@ def _report_review_error(exc: Exception) -> int:
 def _cmd_review(settings: Settings) -> int:
     try:
         service = service_from_settings(settings)
-    except (GitHubAuthError, LLMConfigError) as exc:
-        label = "GitHub project" if isinstance(exc, GitHubAuthError) else "LLM"
+    except (GitHubAuthError, JudgeRulesError, LLMConfigError) as exc:
+        if isinstance(exc, GitHubAuthError):
+            label = "GitHub project"
+        elif isinstance(exc, JudgeRulesError):
+            label = "Judge rules"
+        else:
+            label = "LLM"
         click.echo(f"{label:<15}: not configured — {exc}", err=True)
         return 2
 
@@ -211,6 +217,29 @@ def check(ctx: click.Context, *, offline: bool) -> None:
 def review(ctx: click.Context) -> None:
     """Review Backlog and Ready item descriptions with DSPy and report writing quality."""
     ctx.exit(_cmd_review(get_settings()))
+
+
+@cli.command()
+@click.pass_context
+def rules(ctx: click.Context) -> None:
+    """Load and list the judge rules used for quality reviews."""
+    settings = get_settings()
+    try:
+        rule_set = load_rule_set(settings.judge_rules_file)
+    except JudgeRulesError as exc:
+        click.echo(f"Judge rules    : FAILED — {exc}", err=True)
+        ctx.exit(2)
+        return
+
+    rules_path = resolve_rules_path(settings.judge_rules_file)
+    source = str(rules_path) if rules_path is not None else "built-in defaults"
+    enabled_count = len(rule_set.enabled_rules)
+    click.echo(f"Judge rules ({source}) — {enabled_count} enabled of {len(rule_set)}:")
+    for index, rule in enumerate(rule_set, start=1):
+        state = "on" if rule.enabled else "off"
+        click.echo(f"  {index}. [{state}] {rule.title} ({rule.id})")
+        click.echo(f"     {rule.instruction}")
+    ctx.exit(0)
 
 
 @cli.command()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 import uvicorn
@@ -12,6 +13,7 @@ from fastapi import FastAPI
 from project_planner import cli
 from project_planner.config import Settings
 from project_planner.github import GitHubAccessError, GitHubAuthError, ProjectInfo, ProjectItem, RepositoryInfo
+from project_planner.judge_rules import JudgeRulesError
 from project_planner.llm import LLMConfigError
 from project_planner.quality import QualityAssessment
 from project_planner.service import ItemReview, ReviewReport
@@ -275,6 +277,7 @@ def test_review_reports_no_items(monkeypatch: pytest.MonkeyPatch) -> None:
     ("error", "label"),
     [
         (GitHubAuthError("GITHUB_PROJECT_TOKEN is not set."), "GitHub project : not configured"),
+        (JudgeRulesError("Invalid YAML in judge rules file."), "Judge rules    : not configured"),
         (LLMConfigError("OPENROUTER_API_KEY is not set."), "LLM            : not configured"),
     ],
 )
@@ -321,6 +324,31 @@ def test_review_reports_llm_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "Review failed  : RuntimeError: boom" in result.stderr
 
 
+def test_rules_lists_active_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+
+    result = _invoke(["rules"])
+
+    assert result.exit_code == 0
+    assert "clear-problem-or-goal" in result.stdout
+    assert "[on] Problem or goal" in result.stdout
+    assert "3 enabled of 3" in result.stdout
+    assert result.stderr == ""
+
+
+def test_rules_reports_invalid_rules_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules_file = tmp_path / "rules.yaml"
+    rules_file.write_text("rules: [\n", encoding="utf-8")
+    settings = _settings(judge_rules_file=rules_file)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+
+    result = _invoke(["rules"])
+
+    assert result.exit_code == 2
+    assert "Judge rules    : FAILED" in result.stderr
+
+
 def test_no_command_prints_help() -> None:
     result = _invoke([])
 
@@ -328,6 +356,7 @@ def test_no_command_prints_help() -> None:
     assert "Usage: project-planner" in result.stdout
     assert "check" in result.stdout
     assert "review" in result.stdout
+    assert "rules" in result.stdout
     assert "serve" in result.stdout
 
 
