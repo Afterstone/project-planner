@@ -690,6 +690,7 @@ name = "project-planner"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "click" },
     { name = "dspy" },
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
@@ -711,6 +712,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "click", specifier = ">=8.5.1" },
     { name = "dspy", specifier = ">=3.5.0" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "python-dotenv", specifier = ">=1.2.4" },

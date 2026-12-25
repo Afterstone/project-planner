@@ -69,6 +69,12 @@ DSPy is configured in `src/project_planner/llm.py` using its native routes:
 
 To switch providers, change `LLM_PROVIDER` and the corresponding model in `.env`.
 
+## Command line
+
+The CLI is built with [Click](https://click.palletsprojects.com/) (`src/project_planner/cli.py`) and exposes two
+commands (`check` and `review`). Run `uv run project-planner --help` or `uv run project-planner <command> --help`
+for usage details.
+
 ## Checking the setup
 
 ```bash

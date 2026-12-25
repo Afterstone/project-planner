@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
+from click.testing import CliRunner, Result
 
 from project_planner import cli
 from project_planner.config import Settings
@@ -79,44 +80,42 @@ def _settings(**overrides: object) -> Settings:
     return Settings(_env_file=None, **defaults)
 
 
-def _exit_code(argv: list[str]) -> int:
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main(argv)
-    assert isinstance(exc_info.value.code, int)
-    return exc_info.value.code
+def _invoke(argv: list[str]) -> Result:
+    return CliRunner().invoke(cli.cli, argv)
 
 
-def test_check_offline_prints_summary(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_check_offline_prints_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings(_env_file=None, llm_provider="lmstudio", lmstudio_model="qwen/qwen3-8b")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
 
-    assert _exit_code(["check", "--offline"]) == 0
+    result = _invoke(["check", "--offline"])
 
-    output = capsys.readouterr().out
-    assert "Board          : Afterstone #11" in output
-    assert "Repo           : Afterstone/project-planner" in output
-    assert "GitHub tokens  : project=not set, repo=not set" in output
-    assert "lmstudio model=qwen/qwen3-8b" in output
+    assert result.exit_code == 0
+    assert "Board          : Afterstone #11" in result.stdout
+    assert "Repo           : Afterstone/project-planner" in result.stdout
+    assert "GitHub tokens  : project=not set, repo=not set" in result.stdout
+    assert "lmstudio model=qwen/qwen3-8b" in result.stdout
+    assert result.stderr == ""
 
 
-def test_check_success_reports_project_repo_and_llm(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_check_success_reports_project_repo_and_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings()
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(cli, "project_client_from_settings", lambda settings: _FakeProjectClient(project=_project()))
     monkeypatch.setattr(cli, "repo_client_from_settings", lambda settings: _FakeRepoClient(repo=_repo()))
     monkeypatch.setattr(cli, "build_lm", lambda settings: _FakeLM())
 
-    assert _exit_code(["check"]) == 0
+    result = _invoke(["check"])
 
-    captured = capsys.readouterr()
-    assert "GitHub tokens  : project=set, repo=set" in captured.out
-    assert "GitHub project : OK — 'project-planner' (0 items, 0 fields)" in captured.out
-    assert "GitHub repo    : OK — Afterstone/project-planner (public, 3 open issues/PRs)" in captured.out
-    assert "LLM            : OK — OK" in captured.out
-    assert captured.err == ""
+    assert result.exit_code == 0
+    assert "GitHub tokens  : project=set, repo=set" in result.stdout
+    assert "GitHub project : OK — 'project-planner' (0 items, 0 fields)" in result.stdout
+    assert "GitHub repo    : OK — Afterstone/project-planner (public, 3 open issues/PRs)" in result.stdout
+    assert "LLM            : OK — OK" in result.stdout
+    assert result.stderr == ""
 
 
-def test_check_reports_missing_configuration(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_check_reports_missing_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings(
         github_project_token=None,
         github_repo_token=None,
@@ -125,15 +124,15 @@ def test_check_reports_missing_configuration(monkeypatch: pytest.MonkeyPatch, ca
     )
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
 
-    assert _exit_code(["check"]) == 2
+    result = _invoke(["check"])
 
-    captured = capsys.readouterr()
-    assert "GITHUB_PROJECT_TOKEN" in captured.err
-    assert "GITHUB_REPO_TOKEN" in captured.err
-    assert "OPENROUTER_API_KEY" in captured.err
+    assert result.exit_code == 2
+    assert "GITHUB_PROJECT_TOKEN" in result.stderr
+    assert "GITHUB_REPO_TOKEN" in result.stderr
+    assert "OPENROUTER_API_KEY" in result.stderr
 
 
-def test_check_reports_project_access_denied(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_check_reports_project_access_denied(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings()
     error = GitHubAccessError("Resource not accessible by personal access token")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
@@ -141,16 +140,16 @@ def test_check_reports_project_access_denied(monkeypatch: pytest.MonkeyPatch, ca
     monkeypatch.setattr(cli, "repo_client_from_settings", lambda settings: _FakeRepoClient(repo=_repo()))
     monkeypatch.setattr(cli, "build_lm", lambda settings: _FakeLM())
 
-    assert _exit_code(["check"]) == 1
+    result = _invoke(["check"])
 
-    captured = capsys.readouterr()
-    assert "GitHub project : FAILED — Resource not accessible by personal access token" in captured.err
-    assert "Fine-grained PATs cannot access Projects owned by a user account" in captured.err
-    assert "GitHub repo    : OK — Afterstone/project-planner" in captured.out
-    assert "LLM            : OK — OK" in captured.out
+    assert result.exit_code == 1
+    assert "GitHub project : FAILED — Resource not accessible by personal access token" in result.stderr
+    assert "Fine-grained PATs cannot access Projects owned by a user account" in result.stderr
+    assert "GitHub repo    : OK — Afterstone/project-planner" in result.stdout
+    assert "LLM            : OK — OK" in result.stdout
 
 
-def test_check_reports_repo_access_denied(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_check_reports_repo_access_denied(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings()
     error = GitHubAccessError("GitHub returned HTTP 403: Resource not accessible by personal access token.")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
@@ -158,13 +157,13 @@ def test_check_reports_repo_access_denied(monkeypatch: pytest.MonkeyPatch, capsy
     monkeypatch.setattr(cli, "repo_client_from_settings", lambda settings: _FakeRepoClient(error=error))
     monkeypatch.setattr(cli, "build_lm", lambda settings: _FakeLM())
 
-    assert _exit_code(["check"]) == 1
+    result = _invoke(["check"])
 
-    captured = capsys.readouterr()
-    assert "GitHub project : OK — 'project-planner'" in captured.out
-    assert "GitHub repo    : FAILED — GitHub returned HTTP 403" in captured.err
-    assert "Issues: Read" in captured.err
-    assert "LLM            : OK — OK" in captured.out
+    assert result.exit_code == 1
+    assert "GitHub project : OK — 'project-planner'" in result.stdout
+    assert "GitHub repo    : FAILED — GitHub returned HTTP 403" in result.stderr
+    assert "Issues: Read" in result.stderr
+    assert "LLM            : OK — OK" in result.stdout
 
 
 class _FakeService:
@@ -216,7 +215,7 @@ def _report(*items: ItemReview) -> ReviewReport:
     return ReviewReport(project=_project(), columns=("Backlog", "Ready"), items=items)
 
 
-def test_review_prints_assessments_and_summary(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_review_prints_assessments_and_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings()
     needs_work = _review()
     draft = _review(
@@ -231,42 +230,43 @@ def test_review_prints_assessments_and_summary(monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(report=_report(needs_work, draft)))
 
-    assert _exit_code(["review"]) == 0
+    result = _invoke(["review"])
 
-    captured = capsys.readouterr()
-    assert "[Backlog] #1 Add login — NEEDS WORK (2/5)" in captured.out
-    assert "https://github.com/Afterstone/project-planner/issues/1" in captured.out
-    assert "  Feedback: Needs acceptance criteria." in captured.out
-    assert "  Suggested description:" in captured.out
-    assert "    Add acceptance criteria." in captured.out
-    assert "[Ready] draft Polish docs — WELL WRITTEN (5/5)" in captured.out
-    assert "  Feedback: Clear and actionable." in captured.out
-    assert captured.out.count("Suggested description:") == 1
-    assert "Reviewed 2 items in Backlog, Ready: 1 well written, 1 need work." in captured.out
-    assert captured.err == ""
+    assert result.exit_code == 0
+    assert "[Backlog] #1 Add login — NEEDS WORK (2/5)" in result.stdout
+    assert "https://github.com/Afterstone/project-planner/issues/1" in result.stdout
+    assert "  Feedback: Needs acceptance criteria." in result.stdout
+    assert "  Suggested description:" in result.stdout
+    assert "    Add acceptance criteria." in result.stdout
+    assert "[Ready] draft Polish docs — WELL WRITTEN (5/5)" in result.stdout
+    assert "  Feedback: Clear and actionable." in result.stdout
+    assert result.stdout.count("Suggested description:") == 1
+    assert "Reviewed 2 items in Backlog, Ready: 1 well written, 1 need work." in result.stdout
+    assert result.stderr == ""
 
 
-def test_review_handles_item_without_status(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_review_handles_item_without_status(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings()
     review = _review(title="Untitled", status=None, number=None, suggested="")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(report=_report(review)))
 
-    assert _exit_code(["review"]) == 0
+    result = _invoke(["review"])
 
-    assert "[no status] draft Untitled — NEEDS WORK (2/5)" in capsys.readouterr().out
+    assert result.exit_code == 0
+    assert "[no status] draft Untitled — NEEDS WORK (2/5)" in result.stdout
 
 
-def test_review_reports_no_items(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_review_reports_no_items(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings()
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(report=_report()))
 
-    assert _exit_code(["review"]) == 0
+    result = _invoke(["review"])
 
-    captured = capsys.readouterr()
-    assert "No items in Backlog, Ready for 'project-planner'." in captured.out
-    assert captured.err == ""
+    assert result.exit_code == 0
+    assert "No items in Backlog, Ready for 'project-planner'." in result.stdout
+    assert result.stderr == ""
 
 
 @pytest.mark.parametrize(
@@ -278,7 +278,6 @@ def test_review_reports_no_items(monkeypatch: pytest.MonkeyPatch, capsys: pytest
 )
 def test_review_reports_missing_configuration(
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
     error: Exception,
     label: str,
 ) -> None:
@@ -290,38 +289,48 @@ def test_review_reports_missing_configuration(
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(cli, "service_from_settings", _raise)
 
-    assert _exit_code(["review"]) == 2
+    result = _invoke(["review"])
 
-    assert label in capsys.readouterr().err
+    assert result.exit_code == 2
+    assert label in result.stderr
 
 
-def test_review_reports_project_access_denied(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_review_reports_project_access_denied(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings()
     error = GitHubAccessError("Resource not accessible by personal access token")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(error=error))
 
-    assert _exit_code(["review"]) == 1
+    result = _invoke(["review"])
 
-    captured = capsys.readouterr()
-    assert "GitHub project : FAILED — Resource not accessible by personal access token" in captured.err
-    assert "Fine-grained PATs cannot access Projects owned by a user account" in captured.err
+    assert result.exit_code == 1
+    assert "GitHub project : FAILED — Resource not accessible by personal access token" in result.stderr
+    assert "Fine-grained PATs cannot access Projects owned by a user account" in result.stderr
 
 
-def test_review_reports_llm_failure(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_review_reports_llm_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings()
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(error=RuntimeError("boom")))
 
-    assert _exit_code(["review"]) == 1
+    result = _invoke(["review"])
 
-    assert "Review failed  : RuntimeError: boom" in capsys.readouterr().err
+    assert result.exit_code == 1
+    assert "Review failed  : RuntimeError: boom" in result.stderr
 
 
-def test_no_command_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
-    cli.main([])
+def test_no_command_prints_help() -> None:
+    result = _invoke([])
 
-    output = capsys.readouterr().out
-    assert "usage: project-planner" in output
-    assert "check" in output
-    assert "review" in output
+    assert result.exit_code == 0
+    assert "Usage: project-planner" in result.stdout
+    assert "check" in result.stdout
+    assert "review" in result.stdout
+
+
+def test_command_help_describes_options() -> None:
+    result = _invoke(["check", "--help"])
+
+    assert result.exit_code == 0
+    assert "--offline" in result.stdout
+    assert "Show configuration and verify GitHub and LLM access." in result.stdout

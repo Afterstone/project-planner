@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import argparse
 import sys
 from collections.abc import Sequence
 
+import click
 from pydantic import SecretStr
 
 from project_planner.config import Settings, get_settings
@@ -36,10 +36,10 @@ def _is_set(secret: SecretStr | None) -> bool:
 def _print_summary(settings: Settings) -> None:
     project_token = "set" if _is_set(settings.github_project_token) else "not set"
     repo_token = "set" if _is_set(settings.github_repo_token) else "not set"
-    print(f"Board          : {settings.github_project_owner} #{settings.github_project_number}")
-    print(f"Repo           : {settings.github_repo}")
-    print(f"GitHub tokens  : project={project_token}, repo={repo_token}")
-    print(f"LLM            : {describe_llm(settings)}")
+    click.echo(f"Board          : {settings.github_project_owner} #{settings.github_project_number}")
+    click.echo(f"Repo           : {settings.github_repo}")
+    click.echo(f"GitHub tokens  : project={project_token}, repo={repo_token}")
+    click.echo(f"LLM            : {describe_llm(settings)}")
 
 
 def _response_text(response: object) -> str:
@@ -57,18 +57,18 @@ def _check_github_project(settings: Settings) -> int:
         client = project_client_from_settings(settings)
         project = client.get_project(settings.github_project_owner, settings.github_project_number)
     except GitHubAuthError as exc:
-        print(f"GitHub project : not configured — {exc}", file=sys.stderr)
+        click.echo(f"GitHub project : not configured — {exc}", err=True)
         return 2
     except GitHubAccessError as exc:
-        print(f"GitHub project : FAILED — {exc}", file=sys.stderr)
-        print(f"  {_PROJECT_ACCESS_HINT}", file=sys.stderr)
+        click.echo(f"GitHub project : FAILED — {exc}", err=True)
+        click.echo(f"  {_PROJECT_ACCESS_HINT}", err=True)
         return 1
     except GitHubError as exc:
-        print(f"GitHub project : FAILED — {exc}", file=sys.stderr)
+        click.echo(f"GitHub project : FAILED — {exc}", err=True)
         return 1
 
     item_word = "item" if project.item_count == 1 else "items"
-    print(f"GitHub project : OK — {project.title!r} ({project.item_count} {item_word}, {len(project.fields)} fields)")
+    click.echo(f"GitHub project : OK — {project.title!r} ({project.item_count} {item_word}, {len(project.fields)} fields)")
     return 0
 
 
@@ -78,18 +78,18 @@ def _check_github_repo(settings: Settings) -> int:
         client = repo_client_from_settings(settings)
         repo = client.get_repository(settings.github_repo)
     except GitHubAuthError as exc:
-        print(f"GitHub repo    : not configured — {exc}", file=sys.stderr)
+        click.echo(f"GitHub repo    : not configured — {exc}", err=True)
         return 2
     except GitHubAccessError as exc:
-        print(f"GitHub repo    : FAILED — {exc}", file=sys.stderr)
-        print(f"  {_REPO_ACCESS_HINT}", file=sys.stderr)
+        click.echo(f"GitHub repo    : FAILED — {exc}", err=True)
+        click.echo(f"  {_REPO_ACCESS_HINT}", err=True)
         return 1
     except GitHubError as exc:
-        print(f"GitHub repo    : FAILED — {exc}", file=sys.stderr)
+        click.echo(f"GitHub repo    : FAILED — {exc}", err=True)
         return 1
 
     visibility = "private" if repo.private else "public"
-    print(f"GitHub repo    : OK — {repo.full_name} ({visibility}, {repo.open_issues_count} open issues/PRs)")
+    click.echo(f"GitHub repo    : OK — {repo.full_name} ({visibility}, {repo.open_issues_count} open issues/PRs)")
     return 0
 
 
@@ -98,16 +98,16 @@ def _check_llm(settings: Settings) -> int:
     try:
         lm = build_lm(settings)
     except LLMConfigError as exc:
-        print(f"LLM            : not configured — {exc}", file=sys.stderr)
+        click.echo(f"LLM            : not configured — {exc}", err=True)
         return 2
 
     try:
         response = lm("Reply with exactly one word: OK")
     except Exception as exc:
-        print(f"LLM            : FAILED — {type(exc).__name__}: {exc}", file=sys.stderr)
+        click.echo(f"LLM            : FAILED — {type(exc).__name__}: {exc}", err=True)
         return 1
 
-    print(f"LLM            : OK — {_response_text(response).strip()}")
+    click.echo(f"LLM            : OK — {_response_text(response).strip()}")
     return 0
 
 
@@ -117,15 +117,15 @@ def _print_review(review: ItemReview) -> None:
     verdict = "WELL WRITTEN" if assessment.is_well_written else "NEEDS WORK"
     label = f"#{item.number}" if item.number is not None else "draft"
     status = item.status or "no status"
-    print(f"[{status}] {label} {item.title or '(untitled)'} — {verdict} ({assessment.score}/5)")
+    click.echo(f"[{status}] {label} {item.title or '(untitled)'} — {verdict} ({assessment.score}/5)")
     if item.url:
-        print(f"  {item.url}")
-    print(f"  Feedback: {assessment.feedback}")
+        click.echo(f"  {item.url}")
+    click.echo(f"  Feedback: {assessment.feedback}")
     if assessment.suggested_description:
-        print("  Suggested description:")
+        click.echo("  Suggested description:")
         for line in assessment.suggested_description.splitlines() or [""]:
-            print(f"    {line}")
-    print()
+            click.echo(f"    {line}")
+    click.echo()
 
 
 def _review_progress(review: ItemReview) -> None:
@@ -135,16 +135,16 @@ def _review_progress(review: ItemReview) -> None:
 
 def _report_review_error(exc: Exception) -> int:
     if isinstance(exc, GitHubAuthError):
-        print(f"GitHub project : not configured — {exc}", file=sys.stderr)
+        click.echo(f"GitHub project : not configured — {exc}", err=True)
         return 2
     if isinstance(exc, GitHubAccessError):
-        print(f"GitHub project : FAILED — {exc}", file=sys.stderr)
-        print(f"  {_PROJECT_ACCESS_HINT}", file=sys.stderr)
+        click.echo(f"GitHub project : FAILED — {exc}", err=True)
+        click.echo(f"  {_PROJECT_ACCESS_HINT}", err=True)
         return 1
     if isinstance(exc, GitHubError):
-        print(f"GitHub project : FAILED — {exc}", file=sys.stderr)
+        click.echo(f"GitHub project : FAILED — {exc}", err=True)
         return 1
-    print(f"Review failed  : {type(exc).__name__}: {exc}", file=sys.stderr)
+    click.echo(f"Review failed  : {type(exc).__name__}: {exc}", err=True)
     return 1
 
 
@@ -153,7 +153,7 @@ def _cmd_review(settings: Settings) -> int:
         service = service_from_settings(settings)
     except (GitHubAuthError, LLMConfigError) as exc:
         label = "GitHub project" if isinstance(exc, GitHubAuthError) else "LLM"
-        print(f"{label:<15}: not configured — {exc}", file=sys.stderr)
+        click.echo(f"{label:<15}: not configured — {exc}", err=True)
         return 2
 
     try:
@@ -163,20 +163,20 @@ def _cmd_review(settings: Settings) -> int:
 
     if not report.items:
         columns = ", ".join(report.columns)
-        print(f"No items in {columns} for {report.project.title!r}.")
+        click.echo(f"No items in {columns} for {report.project.title!r}.")
         return 0
 
     item_word = "item" if len(report.items) == 1 else "items"
-    print(
+    click.echo(
         f"Reviewed {len(report.items)} {item_word} in {', '.join(report.columns)}: "
         f"{report.well_written_count} well written, {report.needs_work_count} need work."
     )
     return 0
 
 
-def _cmd_check(args: argparse.Namespace, settings: Settings) -> int:
+def _cmd_check(settings: Settings, *, offline: bool) -> int:
     _print_summary(settings)
-    if args.offline:
+    if offline:
         return 0
 
     sys.stdout.flush()
@@ -188,37 +188,41 @@ def _cmd_check(args: argparse.Namespace, settings: Settings) -> int:
     return max(project_status, repo_status, llm_status)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="project-planner",
-        description="DSPy-backed quality checks for GitHub Projects (v2) backlog items.",
-    )
-    subparsers = parser.add_subparsers(dest="command")
+@click.group(
+    name="project-planner",
+    help="DSPy-backed quality checks for GitHub Projects (v2) backlog items.",
+    context_settings={"help_option_names": ["-h", "--help"]},
+    invoke_without_command=True,
+)
+@click.pass_context
+def cli(ctx: click.Context) -> None:
+    """DSPy-backed quality checks for GitHub Projects (v2) backlog items."""
+    if ctx.invoked_subcommand is None:
+        click.echo(ctx.get_help())
 
-    check = subparsers.add_parser("check", help="Show configuration and verify GitHub and LLM access.")
-    check.add_argument(
-        "--offline",
-        action="store_true",
-        help="Only print configuration; do not call GitHub or the LLM.",
-    )
 
-    subparsers.add_parser(
-        "review",
-        help="Review Backlog and Ready item descriptions with DSPy and report writing quality.",
-    )
-    return parser
+@cli.command()
+@click.option(
+    "--offline",
+    is_flag=True,
+    help="Only print configuration; do not call GitHub or the LLM.",
+)
+@click.pass_context
+def check(ctx: click.Context, *, offline: bool) -> None:
+    """Show configuration and verify GitHub and LLM access."""
+    ctx.exit(_cmd_check(get_settings(), offline=offline))
+
+
+@cli.command()
+@click.pass_context
+def review(ctx: click.Context) -> None:
+    """Review Backlog and Ready item descriptions with DSPy and report writing quality."""
+    ctx.exit(_cmd_review(get_settings()))
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    if args.command == "check":
-        raise SystemExit(_cmd_check(args, get_settings()))
-    if args.command == "review":
-        raise SystemExit(_cmd_review(get_settings()))
-
-    parser.print_help()
+    """Run the project-planner command line."""
+    cli.main(args=argv, prog_name="project-planner")
 
 
 if __name__ == "__main__":
