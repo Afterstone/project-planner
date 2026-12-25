@@ -1,0 +1,34 @@
+name: Lint / Python
+on:
+  pull_request:
+    paths:
+      - '**/*.py'
+      - pyproject.toml
+      - uv.lock
+      - .python-version
+      - .github/actions/setup-uv/**
+      - .github/workflows/lint-python.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  python:
+    name: Lint / Python
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: $/.github/actions/setup-uv
+      - name: Ruff lint
+        run: uv run --frozen prek run ruff-check --all-files --show-diff-on-failure
+      - name: Ruff format
+        if: ${{ !cancelled() }}
+        run: uv run --frozen prek run ruff-format --all-files --show-diff-on-failure
+      - name: Type check
+        if: ${{ !cancelled() }}
+        run: uv run --frozen prek run ty --all-files --show-diff-on-failure

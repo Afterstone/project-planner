@@ -1,0 +1,28 @@
+name: Security / Bandit
+on:
+  pull_request:
+    paths:
+      - src/**/*.py
+      - pyproject.toml
+      - uv.lock
+      - .python-version
+      - .github/actions/setup-uv/**
+      - .github/workflows/security-bandit.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  bandit:
+    name: Security / Bandit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: $/.github/actions/setup-uv
+      - name: Run pre-commit hook
+        run: uv run --frozen prek run bandit --all-files --show-diff-on-failure

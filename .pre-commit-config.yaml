@@ -1,0 +1,68 @@
+repos:
+  # Fast, dependency-free checks bundled with prek.
+  - repo: builtin
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-added-large-files
+      - id: check-case-conflict
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: detect-private-key
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+  - repo: local
+    hooks:
+      - id: yamlfix
+        name: yamlfix
+        entry: uv run --frozen yamlfix -c .github/config/yamlfix.toml
+        language: system
+        types: [yaml]
+        exclude: ^(judge_rules\.yaml|\.agents/)
+      - id: yamllint
+        name: yamllint
+        entry: uv run --frozen yamllint -c .github/config/yamllint.yaml
+        language: system
+        types: [yaml]
+      - id: ty
+        name: ty
+        entry: uv run --frozen ty check
+        language: system
+        pass_filenames: false
+      - id: bandit
+        name: bandit
+        entry: uv run --frozen bandit -c pyproject.toml -r src -q
+        language: system
+        pass_filenames: false
+      - id: detect-secrets
+        name: detect-secrets
+        entry: bash .github/scripts/detect-secrets-hook.sh
+        language: system
+        types: [file]
+      - id: kingfisher
+        name: kingfisher
+        entry: uv run --frozen kingfisher scan --pre-commit-files --config .github/config/kingfisher.yaml --no-validate --redact --quiet --no-update-check
+        language: system
+        args: ['']
+        pass_filenames: true
+        require_serial: true
+        types: [file]
+      - id: pinact
+        name: pinact
+        entry: pinact run -c .github/config/pinact.yaml
+        language: system
+        files: ^\.github/(workflows|actions)/.*\.ya?ml$
+      - id: zizmor
+        name: zizmor
+        entry: uv run --frozen zizmor --config .github/config/zizmor.yml .
+        language: system
+        pass_filenames: false
+        always_run: true

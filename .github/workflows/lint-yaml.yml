@@ -1,0 +1,31 @@
+name: Lint / YAML
+on:
+  pull_request:
+    paths:
+      - '**/*.yml'
+      - '**/*.yaml'
+      - .github/config/yamlfix.toml
+      - .github/config/yamllint.yaml
+      - .github/actions/setup-uv/**
+      - .github/workflows/lint-yaml.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  yaml:
+    name: Lint / YAML
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: $/.github/actions/setup-uv
+      - name: yamlfix
+        run: uv run --frozen prek run yamlfix --all-files --show-diff-on-failure
+      - name: yamllint
+        if: ${{ !cancelled() }}
+        run: uv run --frozen prek run yamllint --all-files --show-diff-on-failure

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TypedDict
+
 import dspy
 from pydantic import SecretStr
 
@@ -40,13 +42,19 @@ def resolve_provider(settings: Settings) -> LLMProvider:
     return settings.llm_provider
 
 
-def _generation_options(settings: Settings) -> dict[str, object]:
+class _GenerationOptions(TypedDict, total=False):
+    temperature: float
+    max_tokens: int
+    reasoning_effort: str
+
+
+def _generation_options(settings: Settings) -> _GenerationOptions:
     """Return the generation options shared by every provider.
 
     ``reasoning_effort`` is forwarded to DSPy only when configured, so models or
     servers that do not support reasoning controls keep their previous behaviour.
     """
-    options: dict[str, object] = {
+    options: _GenerationOptions = {
         "temperature": settings.llm_temperature,
         "max_tokens": settings.llm_max_tokens,
     }

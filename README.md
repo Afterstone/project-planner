@@ -11,6 +11,17 @@ uv sync
 cp .env.example .env   # then fill in the secrets in .env
 ```
 
+### Git hooks
+
+Git hooks are managed by [prek](https://github.com/j178/prek) and configured in `.pre-commit-config.yaml`.
+Install them once after cloning; pre-commit runs lint, format, type, security, and workflow checks.
+Tests run in CI/CD.
+
+```bash
+uv run prek install
+uv run prek run --all-files   # run every hook manually
+```
+
 ## Configuration
 
 All settings are read from environment variables, falling back to `.env` in the project root
