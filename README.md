@@ -47,9 +47,17 @@ The setup uses two GitHub credentials, each scoped to what it needs:
   (and the implied `Metadata: Read`), used for repository work such as reading issue bodies,
   labels, and comments. Set `GITHUB_REPO` to `owner/name` of the repository.
 
-In `src/project_planner/github.py`, `project_client_from_settings()` builds the client for
-Projects (v2) GraphQL calls and `repo_client_from_settings()` builds the client for repository
-REST calls.
+The GitHub code lives in the `src/project_planner/github/` domain package:
+
+- `models.py` — `ProjectField`, `ProjectInfo`, `ProjectItem`, `RepositoryInfo`, and
+  `filter_items_by_status()`.
+- `client.py` — `GitHubClient` plus `project_client_from_settings()` (Projects v2 GraphQL)
+  and `repo_client_from_settings()` (repository REST calls).
+- `errors.py` — `GitHubError`, `GitHubAuthError`, and `GitHubAccessError`.
+
+`GitHubClient.get_project_items()` / `iter_project_items()` read every item on the board,
+following pagination and including each item's text description (`body`) from its linked
+issue, pull request, or draft issue.
 
 ## LLM providers (DSPy)
 
@@ -73,3 +81,26 @@ Projects (v2) check, the repository check (including issue access), and the LLM 
 
 Exit codes for `check`: `0` all checks passed, `1` a live check failed (for example a token
 cannot access the board or repo), `2` configuration is missing (no token or no API key).
+
+## Reviewing backlog items
+
+```bash
+uv run project-planner review
+```
+
+`review` uses the shared application service in `src/project_planner/service.py`:
+
+1. Fetches **every** item from the configured Projects (v2) board (all pages).
+2. Filters to items whose `Status` is `Backlog` or `Ready`.
+3. Reads each item's text description (issue/PR/draft body).
+4. Sends the title and description to the DSPy judge in `src/project_planner/quality.py`,
+   which reports whether the item is well written, a 1–5 quality score, feedback, and a
+   suggested rewrite.
+
+The service (`BacklogService` and the structured `ReviewReport` / `ItemReview` dataclasses)
+contains no CLI or rendering code, so a future graphical frontend can call the same methods
+(`list_backlog_items()`, `review_item()`, `review_backlog(progress=...)`) while the CLI is
+just one presentation layer.
+
+Exit codes for `review`: `0` the review completed (even if items need work), `1` a GitHub or
+LLM call failed, `2` configuration is missing.

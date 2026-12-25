@@ -17,6 +17,7 @@ from project_planner.github import (
     repo_client_from_settings,
 )
 from project_planner.llm import LLMConfigError, build_lm, describe_llm
+from project_planner.service import ItemReview, service_from_settings
 
 _PROJECT_ACCESS_HINT = (
     "Fine-grained PATs cannot access Projects owned by a user account. "
@@ -110,6 +111,69 @@ def _check_llm(settings: Settings) -> int:
     return 0
 
 
+def _print_review(review: ItemReview) -> None:
+    assessment = review.assessment
+    item = review.item
+    verdict = "WELL WRITTEN" if assessment.is_well_written else "NEEDS WORK"
+    label = f"#{item.number}" if item.number is not None else "draft"
+    status = item.status or "no status"
+    print(f"[{status}] {label} {item.title or '(untitled)'} — {verdict} ({assessment.score}/5)")
+    if item.url:
+        print(f"  {item.url}")
+    print(f"  Feedback: {assessment.feedback}")
+    if assessment.suggested_description:
+        print("  Suggested description:")
+        for line in assessment.suggested_description.splitlines() or [""]:
+            print(f"    {line}")
+    print()
+
+
+def _review_progress(review: ItemReview) -> None:
+    _print_review(review)
+    sys.stdout.flush()
+
+
+def _report_review_error(exc: Exception) -> int:
+    if isinstance(exc, GitHubAuthError):
+        print(f"GitHub project : not configured — {exc}", file=sys.stderr)
+        return 2
+    if isinstance(exc, GitHubAccessError):
+        print(f"GitHub project : FAILED — {exc}", file=sys.stderr)
+        print(f"  {_PROJECT_ACCESS_HINT}", file=sys.stderr)
+        return 1
+    if isinstance(exc, GitHubError):
+        print(f"GitHub project : FAILED — {exc}", file=sys.stderr)
+        return 1
+    print(f"Review failed  : {type(exc).__name__}: {exc}", file=sys.stderr)
+    return 1
+
+
+def _cmd_review(settings: Settings) -> int:
+    try:
+        service = service_from_settings(settings)
+    except (GitHubAuthError, LLMConfigError) as exc:
+        label = "GitHub project" if isinstance(exc, GitHubAuthError) else "LLM"
+        print(f"{label:<15}: not configured — {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        report = service.review_backlog(progress=_review_progress)
+    except Exception as exc:
+        return _report_review_error(exc)
+
+    if not report.items:
+        columns = ", ".join(report.columns)
+        print(f"No items in {columns} for {report.project.title!r}.")
+        return 0
+
+    item_word = "item" if len(report.items) == 1 else "items"
+    print(
+        f"Reviewed {len(report.items)} {item_word} in {', '.join(report.columns)}: "
+        f"{report.well_written_count} well written, {report.needs_work_count} need work."
+    )
+    return 0
+
+
 def _cmd_check(args: argparse.Namespace, settings: Settings) -> int:
     _print_summary(settings)
     if args.offline:
@@ -137,6 +201,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Only print configuration; do not call GitHub or the LLM.",
     )
+
+    subparsers.add_parser(
+        "review",
+        help="Review Backlog and Ready item descriptions with DSPy and report writing quality.",
+    )
     return parser
 
 
@@ -146,6 +215,8 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     if args.command == "check":
         raise SystemExit(_cmd_check(args, get_settings()))
+    if args.command == "review":
+        raise SystemExit(_cmd_review(get_settings()))
 
     parser.print_help()
 

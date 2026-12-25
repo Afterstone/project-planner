@@ -1,25 +1,20 @@
-"""Minimal GitHub Projects (v2) client built on the GraphQL API."""
+"""GitHub client built on the GraphQL (Projects v2) and REST APIs."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
 
 import requests
 from pydantic import SecretStr
 
 from project_planner.config import Settings, get_settings
+from project_planner.github.errors import GitHubAccessError, GitHubAuthError, GitHubError
+from project_planner.github.models import DEFAULT_STATUS_FIELD, ProjectField, ProjectInfo, ProjectItem, RepositoryInfo
 
 __all__ = [
     "API_URL",
     "GRAPHQL_URL",
-    "GitHubAccessError",
-    "GitHubAuthError",
     "GitHubClient",
-    "GitHubError",
-    "ProjectField",
-    "ProjectInfo",
-    "RepositoryInfo",
     "project_client_from_settings",
     "repo_client_from_settings",
 ]
@@ -28,6 +23,7 @@ API_URL = "https://api.github.com"
 GRAPHQL_URL = f"{API_URL}/graphql"
 _HTTP_OK = 200
 _HTTP_UNAUTHORIZED = 401
+_MAX_PAGE_SIZE = 100
 
 GraphQLScalar = str | int | float | bool | None
 GraphQLVariables = Mapping[str, GraphQLScalar]
@@ -61,53 +57,46 @@ fragment ProjectFields on ProjectV2 {
 }
 """
 
+_PROJECT_ITEMS_QUERY = """
+query($owner: String!, $number: Int!, $cursor: String, $pageSize: Int!) {
+  repositoryOwner(login: $owner) {
+    __typename
+    login
+    ... on User { projectV2(number: $number) { items(first: $pageSize, after: $cursor) { ...ProjectItemConnection } } }
+    ... on Organization { projectV2(number: $number) { items(first: $pageSize, after: $cursor) { ...ProjectItemConnection } } }
+  }
+}
 
-class GitHubError(RuntimeError):
-    """Raised when a GitHub API request fails or returns an unexpected response."""
+fragment ProjectItemConnection on ProjectV2ItemConnection {
+  pageInfo {
+    hasNextPage
+    endCursor
+  }
+  nodes {
+    ...ProjectItemFields
+  }
+}
 
-
-class GitHubAuthError(GitHubError):
-    """Raised when the GitHub token is missing, invalid, or rejected."""
-
-
-class GitHubAccessError(GitHubError):
-    """Raised when the token is valid but lacks access to the requested resource."""
-
-
-@dataclass(frozen=True)
-class ProjectField:
-    """A field configured on a Projects (v2) board."""
-
-    name: str
-    data_type: str
-    options: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class ProjectInfo:
-    """Basic metadata for a Projects (v2) board."""
-
-    id: str
-    title: str
-    url: str
-    public: bool
-    closed: bool
-    owner_login: str
-    owner_type: str
-    item_count: int
-    fields: tuple[ProjectField, ...]
-
-
-@dataclass(frozen=True)
-class RepositoryInfo:
-    """Basic metadata for a GitHub repository."""
-
-    full_name: str
-    html_url: str
-    private: bool
-    default_branch: str
-    has_issues: bool
-    open_issues_count: int
+fragment ProjectItemFields on ProjectV2Item {
+  id
+  type
+  content {
+    ... on Issue { number title body url repository { nameWithOwner } }
+    ... on PullRequest { number title body url repository { nameWithOwner } }
+    ... on DraftIssue { title body }
+  }
+  fieldValues(first: 50) {
+    nodes {
+      ... on ProjectV2ItemFieldSingleSelectValue {
+        name
+        field {
+          ... on ProjectV2SingleSelectField { name }
+        }
+      }
+    }
+  }
+}
+"""
 
 
 def _as_dict(value: object) -> dict[str, object]:
@@ -163,6 +152,36 @@ def _parse_project(project: dict[str, object], *, owner_login: str, owner_type: 
         owner_type=owner_type,
         item_count=total if isinstance(total, int) else 0,
         fields=tuple(fields),
+    )
+
+
+def _parse_status(node: dict[str, object], *, status_field: str) -> str | None:
+    for value in _as_list(_as_dict(node.get("fieldValues")).get("nodes")):
+        if not isinstance(value, dict):
+            continue
+        field = _as_dict(value.get("field"))
+        if field.get("name") != status_field:
+            continue
+        name = value.get("name")
+        if isinstance(name, str) and name:
+            return name
+    return None
+
+
+def _parse_project_item(node: dict[str, object], *, status_field: str = DEFAULT_STATUS_FIELD) -> ProjectItem:
+    content = _as_dict(node.get("content"))
+    repository = _as_dict(content.get("repository"))
+    number = content.get("number")
+    repository_name = repository.get("nameWithOwner")
+    return ProjectItem(
+        id=str(node.get("id") or ""),
+        item_type=str(node.get("type") or "UNKNOWN"),
+        title=str(content.get("title") or ""),
+        body=str(content.get("body") or ""),
+        url=str(content.get("url") or ""),
+        status=_parse_status(node, status_field=status_field),
+        number=number if isinstance(number, int) else None,
+        repository=repository_name if isinstance(repository_name, str) and repository_name else None,
     )
 
 
@@ -255,20 +274,90 @@ class GitHubClient:
 
     def get_project(self, owner: str, number: int) -> ProjectInfo:
         """Return metadata for the Projects (v2) board ``owner``/``number``."""
-        data = self.graphql(_PROJECT_QUERY, {"owner": owner, "number": number})
-        owner_data = data.get("repositoryOwner")
-        if not isinstance(owner_data, dict):
-            raise GitHubError(f"GitHub owner {owner!r} was not found.")
-
-        project = owner_data.get("projectV2")
-        if not isinstance(project, dict):
-            raise GitHubError(f"Project #{number} for {owner!r} was not found or is not visible to this token.")
-
+        owner_data, project = self._get_project_node(owner, number)
         return _parse_project(
             project,
             owner_login=str(owner_data.get("login") or owner),
             owner_type=str(owner_data.get("__typename") or ""),
         )
+
+    def _get_project_node(
+        self,
+        owner: str,
+        number: int,
+        query: str = _PROJECT_QUERY,
+        variables: GraphQLVariables | None = None,
+    ) -> tuple[dict[str, object], dict[str, object]]:
+        data = self.graphql(query, {"owner": owner, "number": number, **(variables or {})})
+        owner_data = data.get("repositoryOwner")
+        if not isinstance(owner_data, dict):
+            raise GitHubError(f"GitHub owner {owner!r} was not found.")
+        project = owner_data.get("projectV2")
+        if not isinstance(project, dict):
+            raise GitHubError(f"Project #{number} for {owner!r} was not found or is not visible to this token.")
+        return owner_data, project
+
+    def iter_project_items(
+        self,
+        owner: str,
+        number: int,
+        *,
+        page_size: int = _MAX_PAGE_SIZE,
+        status_field: str = DEFAULT_STATUS_FIELD,
+    ) -> Iterator[ProjectItem]:
+        """Yield every item on the Projects (v2) board, following pagination.
+
+        Each item's description (``body``) is read from its linked issue, pull request, or
+        draft issue. ``status_field`` selects which single-select field becomes
+        :attr:`ProjectItem.status`.
+        """
+        if not 1 <= page_size <= _MAX_PAGE_SIZE:
+            raise GitHubError(f"page_size must be between 1 and {_MAX_PAGE_SIZE}, got {page_size}.")
+        return self._iter_project_items(owner, number, page_size=page_size, status_field=status_field)
+
+    def _iter_project_items(
+        self,
+        owner: str,
+        number: int,
+        *,
+        page_size: int,
+        status_field: str,
+    ) -> Iterator[ProjectItem]:
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        while True:
+            _, project = self._get_project_node(
+                owner,
+                number,
+                query=_PROJECT_ITEMS_QUERY,
+                variables={"cursor": cursor, "pageSize": page_size},
+            )
+            items = _as_dict(project.get("items"))
+            for node in _as_list(items.get("nodes")):
+                if isinstance(node, dict):
+                    yield _parse_project_item(node, status_field=status_field)
+
+            page_info = _as_dict(items.get("pageInfo"))
+            if not page_info.get("hasNextPage"):
+                break
+            end_cursor = page_info.get("endCursor")
+            if not isinstance(end_cursor, str) or not end_cursor:
+                raise GitHubError("GitHub reported more project items but did not return a cursor.")
+            if end_cursor in seen_cursors:
+                raise GitHubError("GitHub returned a repeated pagination cursor for project items.")
+            seen_cursors.add(end_cursor)
+            cursor = end_cursor
+
+    def get_project_items(
+        self,
+        owner: str,
+        number: int,
+        *,
+        page_size: int = _MAX_PAGE_SIZE,
+        status_field: str = DEFAULT_STATUS_FIELD,
+    ) -> tuple[ProjectItem, ...]:
+        """Return every item on the Projects (v2) board ``owner``/``number``."""
+        return tuple(self.iter_project_items(owner, number, page_size=page_size, status_field=status_field))
 
     def get_repository(self, full_name: str, *, verify_issues: bool = True) -> RepositoryInfo:
         """Return metadata for ``owner/name``.

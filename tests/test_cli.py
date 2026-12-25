@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from project_planner import cli
 from project_planner.config import Settings
-from project_planner.github import GitHubAccessError, ProjectInfo, RepositoryInfo
+from project_planner.github import GitHubAccessError, GitHubAuthError, ProjectInfo, ProjectItem, RepositoryInfo
+from project_planner.llm import LLMConfigError
+from project_planner.quality import QualityAssessment
+from project_planner.service import ItemReview, ReviewReport
 
 
 class _FakeProjectClient:
@@ -162,9 +167,161 @@ def test_check_reports_repo_access_denied(monkeypatch: pytest.MonkeyPatch, capsy
     assert "LLM            : OK — OK" in captured.out
 
 
+class _FakeService:
+    def __init__(self, report: ReviewReport | None = None, error: Exception | None = None) -> None:
+        self._report = report
+        self._error = error
+
+    def review_backlog(self, *, progress: Callable[[ItemReview], None] | None = None) -> ReviewReport:
+        if self._error is not None:
+            raise self._error
+        assert self._report is not None
+        for review in self._report.items:
+            if progress is not None:
+                progress(review)
+        return self._report
+
+
+def _review(  # noqa: PLR0913
+    *,
+    title: str = "Add login",
+    status: str | None = "Backlog",
+    number: int | None = 1,
+    well_written: bool = False,
+    score: int = 2,
+    feedback: str = "Needs acceptance criteria.",
+    suggested: str = "Add acceptance criteria.",
+) -> ItemReview:
+    url = f"https://github.com/Afterstone/project-planner/issues/{number}" if number is not None else ""
+    item = ProjectItem(
+        id="PVTI_example",
+        item_type="ISSUE",
+        title=title,
+        body="Description body",
+        url=url,
+        status=status,
+        number=number,
+        repository="Afterstone/project-planner",
+    )
+    assessment = QualityAssessment(
+        is_well_written=well_written,
+        score=score,
+        feedback=feedback,
+        suggested_description=suggested,
+    )
+    return ItemReview(item=item, assessment=assessment)
+
+
+def _report(*items: ItemReview) -> ReviewReport:
+    return ReviewReport(project=_project(), columns=("Backlog", "Ready"), items=items)
+
+
+def test_review_prints_assessments_and_summary(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    settings = _settings()
+    needs_work = _review()
+    draft = _review(
+        title="Polish docs",
+        status="Ready",
+        number=None,
+        well_written=True,
+        score=5,
+        feedback="Clear and actionable.",
+        suggested="",
+    )
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(report=_report(needs_work, draft)))
+
+    assert _exit_code(["review"]) == 0
+
+    captured = capsys.readouterr()
+    assert "[Backlog] #1 Add login — NEEDS WORK (2/5)" in captured.out
+    assert "https://github.com/Afterstone/project-planner/issues/1" in captured.out
+    assert "  Feedback: Needs acceptance criteria." in captured.out
+    assert "  Suggested description:" in captured.out
+    assert "    Add acceptance criteria." in captured.out
+    assert "[Ready] draft Polish docs — WELL WRITTEN (5/5)" in captured.out
+    assert "  Feedback: Clear and actionable." in captured.out
+    assert captured.out.count("Suggested description:") == 1
+    assert "Reviewed 2 items in Backlog, Ready: 1 well written, 1 need work." in captured.out
+    assert captured.err == ""
+
+
+def test_review_handles_item_without_status(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    settings = _settings()
+    review = _review(title="Untitled", status=None, number=None, suggested="")
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(report=_report(review)))
+
+    assert _exit_code(["review"]) == 0
+
+    assert "[no status] draft Untitled — NEEDS WORK (2/5)" in capsys.readouterr().out
+
+
+def test_review_reports_no_items(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    settings = _settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(report=_report()))
+
+    assert _exit_code(["review"]) == 0
+
+    captured = capsys.readouterr()
+    assert "No items in Backlog, Ready for 'project-planner'." in captured.out
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    ("error", "label"),
+    [
+        (GitHubAuthError("GITHUB_PROJECT_TOKEN is not set."), "GitHub project : not configured"),
+        (LLMConfigError("OPENROUTER_API_KEY is not set."), "LLM            : not configured"),
+    ],
+)
+def test_review_reports_missing_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+    label: str,
+) -> None:
+    settings = _settings()
+
+    def _raise(settings: Settings) -> _FakeService:
+        raise error
+
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "service_from_settings", _raise)
+
+    assert _exit_code(["review"]) == 2
+
+    assert label in capsys.readouterr().err
+
+
+def test_review_reports_project_access_denied(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    settings = _settings()
+    error = GitHubAccessError("Resource not accessible by personal access token")
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(error=error))
+
+    assert _exit_code(["review"]) == 1
+
+    captured = capsys.readouterr()
+    assert "GitHub project : FAILED — Resource not accessible by personal access token" in captured.err
+    assert "Fine-grained PATs cannot access Projects owned by a user account" in captured.err
+
+
+def test_review_reports_llm_failure(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    settings = _settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(error=RuntimeError("boom")))
+
+    assert _exit_code(["review"]) == 1
+
+    assert "Review failed  : RuntimeError: boom" in capsys.readouterr().err
+
+
 def test_no_command_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
     cli.main([])
 
     output = capsys.readouterr().out
     assert "usage: project-planner" in output
     assert "check" in output
+    assert "review" in output
