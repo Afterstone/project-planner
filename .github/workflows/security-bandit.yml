@@ -1,15 +1,5 @@
 name: Security / Bandit
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - src/**/*.py
-      - pyproject.toml
-      - uv.lock
-      - .python-version
-      - .github/actions/setup-uv/**
-      - .github/workflows/security-bandit.yml
   pull_request:
     paths:
       - src/**/*.py

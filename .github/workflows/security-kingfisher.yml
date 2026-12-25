@@ -1,8 +1,5 @@
 name: Security / kingfisher
 on:
-  push:
-    branches:
-      - main
   pull_request:
 permissions:
   contents: read
