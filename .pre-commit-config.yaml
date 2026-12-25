@@ -44,7 +44,7 @@ repos:
         pass_filenames: false
       - id: detect-secrets
         name: detect-secrets
-        entry: uv run --frozen detect-secrets-hook --baseline .secrets.baseline
+        entry: bash .github/scripts/detect-secrets-hook.sh
         language: system
         types: [file]
       - id: kingfisher
