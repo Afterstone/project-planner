@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Browser dashboard for reviewing the writing quality of GitHub Projects (v2) backlog items.">
+  <title>Project Planner — Backlog Review</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M9 16.5l4.5 4.5L23 11.5' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="shell header-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 7l2 2 4-4"></path>
+            <path d="M4 17l2 2 4-4"></path>
+            <path d="M13 7h7"></path>
+            <path d="M13 17h7"></path>
+          </svg>
+        </span>
+        <div>
+          <h1>Project Planner</h1>
+          <p class="tagline">Backlog quality review for GitHub Projects</p>
+        </div>
+      </div>
+      <div class="meta-chips" id="config-chips" aria-label="Current configuration"></div>
+    </div>
+  </header>
+
+  <main id="main" class="shell" tabindex="-1">
+    <section class="board-overview" aria-labelledby="board-title">
+      <div class="board-heading">
+        <div class="board-heading-text">
+          <p class="eyebrow">Board</p>
+          <h2 id="board-title">Loading board…</h2>
+          <p class="board-subtitle" id="board-subtitle">Fetching project information from GitHub.</p>
+        </div>
+        <div class="board-actions">
+          <button id="refresh-button" class="button button-ghost" type="button">Refresh</button>
+        </div>
+      </div>
+      <div class="stats" id="stats" aria-label="Review summary"></div>
+    </section>
+
+    <section class="controls" aria-label="Filters and review actions">
+      <div class="control-group">
+        <label class="search-field">
+          <span class="visually-hidden">Search items</span>
+          <input id="search-input" type="search" placeholder="Search title or description…" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="select-field">
+          <span>Status</span>
+          <select id="status-filter">
+            <option value="all">All statuses</option>
+          </select>
+        </label>
+        <label class="select-field">
+          <span>Show</span>
+          <select id="verdict-filter">
+            <option value="all">All items</option>
+            <option value="needs-work">Needs work</option>
+            <option value="well-written">Well written</option>
+            <option value="unreviewed">Not reviewed</option>
+          </select>
+        </label>
+        <label class="select-field">
+          <span>Sort</span>
+          <select id="sort-select">
+            <option value="board">Board order</option>
+            <option value="score-asc">Lowest score first</option>
+            <option value="score-desc">Highest score first</option>
+          </select>
+        </label>
+      </div>
+      <div class="review-actions">
+        <button id="stop-button" class="button button-ghost" type="button" hidden>Stop</button>
+        <button id="review-all-button" class="button button-primary" type="button">Review all</button>
+      </div>
+    </section>
+
+    <div id="progress-region" class="progress-region" hidden aria-live="polite">
+      <div class="progress-text" id="progress-text"></div>
+      <div class="progress-track" id="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Review progress">
+        <div class="progress-fill" id="progress-fill"></div>
+      </div>
+    </div>
+
+    <div id="alert-region" class="alert-region" aria-live="assertive"></div>
+
+    <section id="items-section" aria-label="Backlog items">
+      <div id="items-list" class="items-list"></div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell">
+      <p>Reviews and refinement conversations run on the configured LLM. Results are stored only in this browser and are discarded when an item's title or description changes. This page never writes to GitHub.</p>
+    </div>
+  </footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <div id="refine-modal" class="modal-backdrop" hidden>
+    <div
+      id="refine-dialog"
+      class="refine-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="refine-title"
+      tabindex="-1"
+    >
+      <header class="refine-header">
+        <div class="refine-heading">
+          <p class="eyebrow">Issue refinement</p>
+          <h2 id="refine-title">Issue refinement</h2>
+          <div class="refine-meta" id="refine-meta"></div>
+        </div>
+        <button class="icon-button" type="button" data-action="close-refine" aria-label="Close refinement panel">×</button>
+      </header>
+      <div class="refine-case-status" id="refine-case-status" aria-live="polite"></div>
+      <nav class="refine-tabs" id="refine-tabs" role="tablist" aria-label="Refinement views">
+        <button
+          class="refine-tab is-active"
+          type="button"
+          role="tab"
+          id="refine-tab-conversation"
+          data-action="refine-tab"
+          data-tab="conversation"
+          aria-controls="refine-panel-conversation"
+          aria-selected="true"
+        >Conversation</button>
+        <button
+          class="refine-tab"
+          type="button"
+          role="tab"
+          id="refine-tab-questions"
+          data-action="refine-tab"
+          data-tab="questions"
+          aria-controls="refine-panel-questions"
+          aria-selected="false"
+        >Questions <span class="refine-tab-badge" id="refine-questions-badge" hidden></span></button>
+        <button
+          class="refine-tab"
+          type="button"
+          role="tab"
+          id="refine-tab-proposal"
+          data-action="refine-tab"
+          data-tab="proposal"
+          aria-controls="refine-panel-proposal"
+          aria-selected="false"
+        >Proposed description <span class="refine-tab-badge refine-tab-badge-ready" id="refine-proposal-badge" hidden>Ready</span></button>
+      </nav>
+      <div class="refine-panels">
+        <section
+          id="refine-panel-conversation"
+          class="refine-panel refine-conversation"
+          role="tabpanel"
+          aria-labelledby="refine-tab-conversation"
+        >
+          <div id="refine-messages" class="refine-messages" aria-live="polite"></div>
+          <div id="refine-error" class="refine-error" role="alert" hidden></div>
+          <form id="refine-form" class="refine-composer">
+            <label class="visually-hidden" for="refine-input">Message the refinement assistant</label>
+            <textarea
+              id="refine-input"
+              rows="3"
+              placeholder="Answer a question or describe what to change…"
+              autocomplete="off"
+            ></textarea>
+            <div class="refine-composer-footer">
+              <span class="refine-hint">Enter to send · Shift+Enter for a new line</span>
+              <button id="refine-send" class="button button-primary button-small" type="submit">Send</button>
+            </div>
+          </form>
+        </section>
+        <section
+          id="refine-panel-questions"
+          class="refine-panel"
+          role="tabpanel"
+          aria-labelledby="refine-tab-questions"
+          hidden
+        >
+          <div id="refine-questions" class="refine-panel-scroll"></div>
+        </section>
+        <section
+          id="refine-panel-proposal"
+          class="refine-panel"
+          role="tabpanel"
+          aria-labelledby="refine-tab-proposal"
+          hidden
+        >
+          <div id="refine-proposal" class="refine-panel-scroll"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

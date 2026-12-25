@@ -1,0 +1,217 @@
+# project-planner
+
+DSPy-backed LLM suite for judging the quality of GitHub Projects (v2) backlog items.
+
+## Setup
+
+Requirements: Python 3.13+ and [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv sync
+cp .env.example .env   # then fill in the secrets in .env
+```
+
+## Configuration
+
+All settings are read from environment variables, falling back to `.env` in the project root
+(environment variables win over `.env`).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GITHUB_PROJECT_TOKEN` | — | Classic PAT with `project` scope; used for Projects (v2) |
+| `GITHUB_PROJECT_OWNER` | `Afterstone` | Login owning the project |
+| `GITHUB_PROJECT_NUMBER` | `11` | Project (v2) number |
+| `GITHUB_REPO_TOKEN` | — | Fine-grained PAT with repo access and `Issues: Read` |
+| `GITHUB_REPO` | `Afterstone/project-planner` | Repository used for issue/PR data (`owner/name`) |
+| `JUDGE_RULES_FILE` | `judge_rules.yaml` if present | Optional YAML file defining the LLM judge's rules |
+| `LLM_PROVIDER` | `openrouter` | `openrouter`, `lmstudio`, or `ollama` |
+| `LLM_TEMPERATURE` | `0.0` | Sampling temperature |
+| `LLM_MAX_TOKENS` | `2048` | Max response tokens (includes reasoning tokens) |
+| `LLM_REASONING_EFFORT` | — | Optional reasoning effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; supported levels depend on the model |
+| `OPENROUTER_API_KEY` | — | OpenRouter API key |
+| `OPENROUTER_MODEL` | `anthropic/claude-sonnet-5.6` | OpenRouter model id |
+| `LMSTUDIO_BASE_URL` | `http://localhost:1234/v1` | LM Studio OpenAI-compatible server |
+| `LMSTUDIO_API_KEY` | `lm-studio` | Optional; LM Studio ignores it unless auth is enabled |
+| `LMSTUDIO_MODEL` | — | Model id loaded in LM Studio |
+| `OLLAMA_BASE_URL` | `http://localhost:11434/v1` | Ollama OpenAI-compatible server |
+| `OLLAMA_MODEL` | — | Installed Ollama model, e.g. `qwen3:8b` |
+
+### GitHub tokens
+
+The setup uses two GitHub credentials, each scoped to what it needs:
+
+- **`GITHUB_PROJECT_TOKEN`** — a **classic PAT** with the `project` scope, used for Projects (v2)
+  GraphQL queries. This board (`https://github.com/users/Afterstone/projects/11`) is
+  **user-owned**, and GitHub fine-grained PATs cannot access Projects owned by a user account
+  (they only work for organization-owned projects with the organization `Projects` permission).
+  Add the `repo` scope only if items link to private-repo issues that the repo token cannot read.
+- **`GITHUB_REPO_TOKEN`** — a **fine-grained PAT** scoped to the repository, with `Issues: Read`
+  (and the implied `Metadata: Read`), used for repository work such as reading issue bodies,
+  labels, and comments. Set `GITHUB_REPO` to `owner/name` of the repository.
+
+The GitHub code lives in the `src/project_planner/github/` domain package:
+
+- `models.py` — `ProjectField`, `ProjectInfo`, `ProjectItem`, `RepositoryInfo`, and
+  `filter_items_by_status()`.
+- `client.py` — `GitHubClient` plus `project_client_from_settings()` (Projects v2 GraphQL)
+  and `repo_client_from_settings()` (repository REST calls).
+- `errors.py` — `GitHubError`, `GitHubAuthError`, and `GitHubAccessError`.
+
+`GitHubClient.get_project_items()` / `iter_project_items()` read every item on the board,
+following pagination and including each item's text description (`body`) from its linked
+issue, pull request, or draft issue.
+
+## LLM providers (DSPy)
+
+DSPy is configured in `src/project_planner/llm.py` using its native routes:
+
+- **OpenRouter** — `dspy.LM("openrouter/<OPENROUTER_MODEL>", api_key=...)`
+- **Ollama** — `dspy.LM("ollama/<OLLAMA_MODEL>", api_base=OLLAMA_BASE_URL)`
+- **LM Studio** — `dspy.LM("openai/<LMSTUDIO_MODEL>", api_base=LMSTUDIO_BASE_URL, model_type="chat")`
+
+To switch providers, change `LLM_PROVIDER` and the corresponding model in `.env`.
+
+## Command line
+
+The CLI is built with [Click](https://click.palletsprojects.com/) (`src/project_planner/cli.py`) and exposes four
+commands (`check`, `review`, `rules`, and `serve`). Run `uv run project-planner --help` or `uv run project-planner <command> --help`
+for usage details.
+
+## Checking the setup
+
+```bash
+uv run project-planner check --offline   # print configuration only
+uv run project-planner check             # verify project board + repo tokens and send a tiny LLM prompt
+```
+
+`check` reports four lines: the configured board and repositories, then separate results for the
+Projects (v2) check, the repository check (including issue access), and the LLM check.
+
+Exit codes for `check`: `0` all checks passed, `1` a live check failed (for example a token
+cannot access the board or repo), `2` configuration is missing (no token or no API key).
+
+## Reviewing backlog items
+
+```bash
+uv run project-planner review
+```
+
+`review` uses the shared application service in `src/project_planner/service.py`:
+
+1. Fetches **every** item from the configured Projects (v2) board (all pages).
+2. Filters to items whose `Status` is `Backlog` or `Ready`.
+3. Reads each item's text description (issue/PR/draft body).
+4. Sends the title and description to the DSPy judge in `src/project_planner/quality.py`,
+   which reports whether the item is well written, a 1–5 quality score, feedback, and a
+   suggested rewrite. The judge's criteria come from the configurable rules domain described
+   below.
+
+The service (`BacklogService` and the structured `ReviewReport` / `ItemReview` dataclasses)
+contains no CLI or rendering code, so the browser frontend calls the same methods
+(`get_project()`, `list_backlog_items()`, `review_item()`, and `review_backlog(progress=..., on_start=...)`)
+while the CLI is just one presentation layer.
+
+Exit codes for `review`: `0` the review completed (even if items need work), `1` a GitHub or
+LLM call failed, `2` configuration is missing.
+
+## Judge rules
+
+The LLM judge's criteria live in a separate domain package, `src/project_planner/judge_rules/`,
+so business rules can be changed without touching the DSPy signature or review code:
+
+- `models.py` — immutable `JudgeRule`, ordered `JudgeRuleSet`, partial `RulePatch` updates, and
+  validation errors. Rule sets support safe programmatic changes (`with_rule`, `update`,
+  `without_rule`, and `apply([RulePatch(...), ...])`) that return new sets instead of mutating
+  shared state.
+- `defaults.py` — the built-in rules used when no rules file is present.
+- `loader.py` — reads and validates a YAML rules file, reporting file, rule index, and rule id
+  context for mistakes (unknown keys, missing fields, duplicate ids, invalid kebab-case ids,
+  no enabled rules).
+- `rendering.py` — renders enabled rules, in order, into the judge's DSPy instructions.
+
+By default, `judge_rules.yaml` in the project root defines the complete rule set. Edit it
+directly to change a rule, toggle it with `enabled: false`, add a new entry under `rules`, or
+delete an entry to remove it. Set `JUDGE_RULES_FILE` to use a different file; if no file is
+available, the built-in defaults apply.
+
+```yaml
+version: 1
+
+rules:
+  - id: clear-problem-or-goal
+    title: Problem or goal
+    instruction: The item states the problem or goal it addresses.
+    enabled: true
+```
+
+Inspect the active rules or catch a broken file before reviewing:
+
+```bash
+uv run project-planner rules
+```
+
+## Browser frontend
+
+```bash
+uv run project-planner serve            # http://127.0.0.1:8000
+uv run project-planner serve --port 9000
+```
+
+`serve` starts a [FastAPI](https://fastapi.tiangolo.com/) server with a dependency-free
+HTML/CSS/JavaScript dashboard (no Node build step). The page lets you:
+
+- See board metadata and the items currently in `Backlog` and `Ready`.
+- Filter by status, verdict (`Needs work`, `Well written`, `Not reviewed`), or free-text search,
+  and sort by quality score.
+- Review a single item or the whole backlog. Review-all streams results as they arrive and has
+  a progress bar and a Stop button.
+- Read the verdict, 1–5 score, feedback, and suggested rewrite for each item, and copy a
+  suggestion with one click. Once an item has a refinement conversation, its card, the summary
+  stats, filters, and score sort use the current 1–10 refinement readiness instead, so the
+  dashboard stays in sync with the refined task.
+- Click an item (or its **Refine** button) to open a refinement panel. It is a back-and-forth
+  conversation with the LLM reviewer: when you open the panel, the assistant starts by summarizing
+  what it currently understands about the task from the title and description, then grills you with
+  numbered clarifying questions (each with a recommended answer) in rounds before drafting
+  anything. Tabs separate the conversation, the open-questions checklist, and the proposed
+  description; the compact case status stays visible as you talk, and questions can be ticked off
+  to strike them through once they feel answered. A proposed description is only written once the
+  questions are settled, and can be copied with one click.
+
+Reviews and refinement conversations are kept in the browser's `localStorage` and are invalidated
+automatically when an item's title or description changes. The frontend is read-only: it never
+writes suggestions back to GitHub. Reading the board only needs `GITHUB_PROJECT_TOKEN`; the LLM is
+configured lazily on the first review or refinement turn, so a missing LLM key does not stop you
+from browsing items.
+
+The web code lives in `src/project_planner/web/`:
+
+- `app.py` — `create_app()` builds the FastAPI app, JSON endpoints, the SSE review stream, and
+  the lazily constructed quality judge and conversational refiner.
+- `serialization.py` — converts service dataclasses to JSON and maps backend errors to
+  readable error payloads.
+- `static/` — `index.html`, `styles.css`, and `app.js`.
+
+API endpoints (interactive docs at `/api/docs`):
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/config` | Secret-free summary of the configured board, repo, LLM, and token status |
+| `GET /api/board` | Board metadata, review columns, and backlog/Ready items |
+| `POST /api/items/review` | Review one item supplied as JSON; returns `{item, assessment}` |
+| `POST /api/items/refine` | Continue a refinement conversation, or send `messages: []` to have the assistant open it with an understanding summary; returns `{message, status}` |
+| `GET /api/reviews/stream` | Server-Sent Events stream for reviewing the whole backlog |
+
+The refinement endpoint returns the assistant's next `message` and the updated case `status`
+(`is_ready`, 1–10 readiness `score`, `open_questions`, and `suggested_description`). `suggested_description`
+stays empty while `is_ready` is false so the assistant cannot propose rewritten text before it has
+enough information. The refiner lives in `src/project_planner/refinement.py` and uses the same
+configurable judge rules as the quality review.
+
+The stream emits `start` (project, columns, items, total), `review` (one item review), `done`
+(counts), and `failed` (an error payload) events.
+
+The server has no authentication and uses the credentials in `.env`, so it binds to
+`127.0.0.1` by default; only pass `--host 0.0.0.0` on a network you trust. Review endpoints
+reject cross-site browser requests (`Sec-Fetch-Site`) so another website cannot spend your
+LLM credits through a local server.
