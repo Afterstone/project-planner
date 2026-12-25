@@ -208,6 +208,88 @@ def test_rule_set_apply_patches_updates_existing_and_adds_new_rules() -> None:
     assert base.ids == ("one",)
 
 
+def test_rule_set_update_preserves_omitted_fields() -> None:
+    base = JudgeRuleSet(
+        (
+            JudgeRule(id="one", title="One", instruction="First."),
+            JudgeRule(id="active", title="Active", instruction="Active rule."),
+        )
+    )
+    disabled = base.update("one", enabled=False)
+
+    renamed = disabled.update("one", title="Renamed")
+
+    assert renamed.require("one") == JudgeRule(id="one", title="Renamed", instruction="First.", enabled=False)
+    assert disabled.require("one") == JudgeRule(id="one", title="One", instruction="First.", enabled=False)
+
+
+def test_rule_set_update_replaces_instruction_and_preserves_other_fields() -> None:
+    base = JudgeRuleSet(
+        (
+            JudgeRule(id="one", title="One", instruction="First.", enabled=False),
+            JudgeRule(id="active", title="Active", instruction="Active rule."),
+        )
+    )
+
+    updated = base.update("one", instruction="Revised first.")
+
+    assert updated.require("one") == JudgeRule(id="one", title="One", instruction="Revised first.", enabled=False)
+    assert base.require("one") == JudgeRule(id="one", title="One", instruction="First.", enabled=False)
+
+
+def test_rule_set_update_can_toggle_enabled() -> None:
+    base = JudgeRuleSet(
+        (
+            JudgeRule(id="one", title="One", instruction="First."),
+            JudgeRule(id="two", title="Two", instruction="Second."),
+        )
+    )
+
+    disabled = base.update("one", enabled=False)
+    reenabled = disabled.update("one", enabled=True)
+
+    assert disabled.require("one").enabled is False
+    assert disabled.enabled_rules == (JudgeRule(id="two", title="Two", instruction="Second."),)
+    assert reenabled.require("one").enabled is True
+    assert reenabled.enabled_rules == base.enabled_rules
+
+
+def test_rule_set_apply_preserves_omitted_fields_on_existing_rules() -> None:
+    base = JudgeRuleSet(
+        (
+            JudgeRule(id="one", title="One", instruction="First.", enabled=False),
+            JudgeRule(id="active", title="Active", instruction="Active rule."),
+        )
+    )
+    original_one = base.require("one")
+
+    renamed = base.apply([RulePatch(id="one", title="Renamed")])
+    reworded = base.apply([RulePatch(id="one", instruction="Revised first.")])
+
+    assert renamed.require("one") == JudgeRule(id="one", title="Renamed", instruction="First.", enabled=False)
+    assert reworded.require("one") == JudgeRule(id="one", title="One", instruction="Revised first.", enabled=False)
+    assert base.require("one") == original_one
+
+
+def test_rule_set_apply_can_toggle_enabled_on_existing_rules() -> None:
+    base = JudgeRuleSet(
+        (
+            JudgeRule(id="one", title="One", instruction="First."),
+            JudgeRule(id="two", title="Two", instruction="Second.", enabled=False),
+            JudgeRule(id="active", title="Active", instruction="Active rule."),
+        )
+    )
+    original = base
+
+    disabled = base.apply([RulePatch(id="one", enabled=False)])
+    reenabled = base.apply([RulePatch(id="two", enabled=True)])
+
+    assert disabled.require("one").enabled is False
+    assert disabled.require("one").instruction == "First."
+    assert reenabled.require("two") == JudgeRule(id="two", title="Two", instruction="Second.")
+    assert base == original
+
+
 def test_rule_set_apply_requires_title_and_instruction_for_new_rules() -> None:
     with pytest.raises(RuleValidationError, match="must define both 'title' and 'instruction'"):
         DEFAULT_RULE_SET.apply([RulePatch(id="new-rule", title="Title")])

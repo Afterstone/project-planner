@@ -48,6 +48,11 @@ class _FakeLM:
         return ["OK"]
 
 
+class _FailingLM:
+    def __call__(self, prompt: str) -> list[str]:
+        raise RuntimeError("boom")
+
+
 def _project() -> ProjectInfo:
     return ProjectInfo(
         id="PVT_example",
@@ -133,6 +138,36 @@ def test_check_reports_missing_configuration(monkeypatch: pytest.MonkeyPatch) ->
     assert result.exit_code == 2
     assert "GITHUB_PROJECT_TOKEN" in result.stderr
     assert "GITHUB_REPO_TOKEN" in result.stderr
+    assert "OPENROUTER_API_KEY" in result.stderr
+
+
+def test_check_reports_llm_failure_when_github_checks_succeed(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "project_client_from_settings", lambda settings: _FakeProjectClient(project=_project()))
+    monkeypatch.setattr(cli, "repo_client_from_settings", lambda settings: _FakeRepoClient(repo=_repo()))
+    monkeypatch.setattr(cli, "build_lm", lambda settings: _FailingLM())
+
+    result = _invoke(["check"])
+
+    assert result.exit_code == 1
+    assert "GitHub project : OK — 'project-planner' (0 items, 0 fields)" in result.stdout
+    assert "GitHub repo    : OK — Afterstone/project-planner (public, 3 open issues/PRs)" in result.stdout
+    assert "LLM            : FAILED — RuntimeError: boom" in result.stderr
+
+
+def test_check_reports_missing_llm_configuration_when_github_checks_succeed(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _settings(llm_provider="openrouter", openrouter_api_key=None)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "project_client_from_settings", lambda settings: _FakeProjectClient(project=_project()))
+    monkeypatch.setattr(cli, "repo_client_from_settings", lambda settings: _FakeRepoClient(repo=_repo()))
+
+    result = _invoke(["check"])
+
+    assert result.exit_code == 2
+    assert "GitHub project : OK — 'project-planner' (0 items, 0 fields)" in result.stdout
+    assert "GitHub repo    : OK — Afterstone/project-planner (public, 3 open issues/PRs)" in result.stdout
+    assert "LLM            : not configured —" in result.stderr
     assert "OPENROUTER_API_KEY" in result.stderr
 
 
