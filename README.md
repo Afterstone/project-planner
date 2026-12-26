@@ -45,7 +45,7 @@ uv run prek run --all-files   # run every hook manually
 [OpenCode](https://opencode.ai) can run in a Docker sandbox defined by `sbxenv.yaml` and
 `sbx.Dockerfile`. The sandbox uses [clone mode](https://docs.docker.com/sandboxes-cli/workflows/git/#clone-mode):
 the agent works in a private Git clone inside the sandbox, while this repo is mounted read-only at
-`/run/sandbox/source`. The sandbox includes [mise](https://mise.jdx.dev/) through the `mise-kit`
+`/run/sandbox/source`. The sandbox includes [mise](https://mise.jdx.dev/) through the `sbx/mise`
 kit, so the tools pinned in `mise.toml` are available inside it too.
 
 ### Host setup
