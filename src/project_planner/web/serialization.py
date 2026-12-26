@@ -11,6 +11,7 @@ from project_planner.refinement import RefinementError, RefinementResult
 from project_planner.service import ItemReview, ReviewReport
 
 __all__ = [
+    "error_body",
     "error_payload",
     "serialize_assessment",
     "serialize_item",
@@ -90,7 +91,8 @@ def serialize_report_summary(report: ReviewReport) -> dict[str, object]:
     }
 
 
-def _error(code: str, message: str, hint: str = "") -> dict[str, object]:
+def error_body(code: str, message: str, hint: str = "") -> dict[str, object]:
+    """Return the readable error envelope shared by every web route namespace."""
     return {"error": {"code": code, "message": message, "hint": hint}}
 
 
@@ -102,23 +104,24 @@ def _known_error_payload(exc: Exception) -> tuple[int, dict[str, object]] | None
             status, code, hint = _HTTP_BAD_GATEWAY, "github_access", PROJECT_ACCESS_HINT
         else:
             status, code, hint = _HTTP_BAD_GATEWAY, "github_error", ""
-        return status, _error(code, str(exc), hint)
+        return status, error_body(code, str(exc), hint)
     if isinstance(exc, (JudgeRulesError, LLMConfigError)):
         code = "rules_error" if isinstance(exc, JudgeRulesError) else "llm_config"
-        return _HTTP_SERVICE_UNAVAILABLE, _error(code, str(exc))
+        return _HTTP_SERVICE_UNAVAILABLE, error_body(code, str(exc))
     if isinstance(exc, (LLMResponseError, RefinementError)):
-        return _HTTP_BAD_GATEWAY, _error("llm_error", str(exc))
+        return _HTTP_BAD_GATEWAY, error_body("llm_error", str(exc))
     return None
 
 
-def error_payload(exc: Exception) -> tuple[int, dict[str, object]]:
+def error_payload(exc: Exception, *, fallback_code: str = "review_failed") -> tuple[int, dict[str, object]]:
     """Return the HTTP status and JSON body describing an error raised by a backend call.
 
-    Known domain errors map to specific codes and statuses. Anything else is reported as a
-    failed review, which keeps unexpected provider errors (for example an LLM authentication
-    failure) readable in the browser instead of collapsing into a bare 500 response.
+    Known domain errors map to specific codes and statuses. Anything else is reported under
+    ``fallback_code`` (``review_failed`` by default), which keeps unexpected provider errors
+    (for example an LLM authentication failure) readable in the browser instead of collapsing
+    into a bare 500 response.
     """
     known = _known_error_payload(exc)
     if known is not None:
         return known
-    return _HTTP_BAD_GATEWAY, _error("review_failed", f"{type(exc).__name__}: {exc}")
+    return _HTTP_BAD_GATEWAY, error_body(fallback_code, f"{type(exc).__name__}: {exc}")

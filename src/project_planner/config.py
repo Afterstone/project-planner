@@ -68,6 +68,23 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str | None = None
 
+    # Role-specific LLM overrides. The strong role covers Rubric discovery, generation,
+    # and Grading; the Triager role covers Triage. Provider and options fall back to the
+    # shared LLM configuration above, while each role must configure its own model.
+    # Values are validated when the role client is built so an unused or invalid role
+    # never stops the existing review/refinement configuration from loading.
+    llm_strong_provider: str | None = None
+    llm_strong_model: str | None = None
+    llm_strong_temperature: float | None = None
+    llm_strong_max_tokens: int | None = None
+    llm_strong_reasoning_effort: str | None = None
+
+    llm_triager_provider: str | None = None
+    llm_triager_model: str | None = None
+    llm_triager_temperature: float | None = None
+    llm_triager_max_tokens: int | None = None
+    llm_triager_reasoning_effort: str | None = None
+
     @field_validator("environment", mode="before")
     @classmethod
     def _normalize_environment(cls, value: object) -> object:
