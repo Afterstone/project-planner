@@ -1,0 +1,44 @@
+schemaVersion: '1'
+name: project-planner
+agent: opencode
+# The agent works in a private clone; this repo is mounted read-only
+workspace:
+  path: .
+  clone: false
+# additionalWorkspaces:
+#   - path: ../shared-docs
+#     readOnly: true
+# Never put real keys here. These values are placeholders that the sbx proxy swaps for
+# the secrets loaded by scripts/load-secret.sh from ~/.config/opencode/project-planner/.env.
+env:
+  GITHUB_PROJECT_TOKEN: sbx-cs-github-project-token
+  GITHUB_PROJECT_OWNER: Afterstone
+  GITHUB_PROJECT_NUMBER: '11'
+  GITHUB_REPO_TOKEN: sbx-cs-github-repo-token
+  GITHUB_REPO: Afterstone/project-planner
+  JUDGE_RULES_FILE: judge_rules.yaml
+  LLM_PROVIDER: openrouter
+  OPENROUTER_API_KEY: sbx-cs-openrouter-api-token  # pragma: allowlist secret
+  OPENROUTER_MODEL: deepseek/deepseek-v4.1-flash-1214
+  LLM_TEMPERATURE: '0.0'
+  LLM_MAX_TOKENS: '8192'
+  LLM_REASONING_EFFORT: medium
+lifecycle:
+  initialize:
+    - name: Load secrets
+      command: |
+        export SECRETS_ENV_FILE="$HOME/.config/opencode/project-planner/.env"
+        ./load-secret.sh GITHUB_PROJECT_TOKEN sbx-cs-github-project-token api.github.com
+        ./load-secret.sh GITHUB_REPO_TOKEN sbx-cs-github-repo-token api.github.com
+        ./load-secret.sh OPENROUTER_API_KEY sbx-cs-openrouter-api-token openrouter.ai
+      workdir: ./scripts/
+ports:
+  - sandbox: 8000
+    host: 8000
+kits:
+  - docker.io/sbx/playwright:1.61.1
+sandboxOptions:
+  template: my-opencode-tools:v2
+  pullPolicy: never
+  cpus: 4
+  memory: 8g
