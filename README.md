@@ -31,7 +31,6 @@ uv run prek run --all-files   # run every hook manually
 `sbx.Dockerfile`. You need `sbx` and a running Docker engine (e.g. OrbStack). Run these from the host:
 
 ```bash
-./sbx.configure-secrets.sh   # store API keys (--global: for all sandboxes)
 ./sbx.start.sh               # build the image and start OpenCode
 ./sbx.shell.sh               # open a shell in the sandbox
 ./planner.serve.sh           # serve the web UI on http://127.0.0.1:8000
@@ -41,13 +40,14 @@ The server listens on `0.0.0.0` inside the sandbox, and the port is published on
 loopback interface only. Only port 8000 is published, so passing `--port` to `planner.serve.sh`
 makes the UI unreachable from the host.
 
+Secrets live outside the sandbox in `~/.config/opencode/project-planner/.env` on the host. The
+`lifecycle.initialize` entry in `sbxenv.yaml` runs `scripts/load-secret.sh` for each secret,
+which stores it in the sandbox's secret store under the placeholder used by `env:`. The
+placeholders in `sbxenv.yaml` are fixed names, not secrets, so the file works for everyone.
+
 An existing sandbox keeps its old image. After changing `sbx.Dockerfile`, run `sbx env rm` and
 then `./sbx.start.sh`. Removal discards anything stored only in the sandbox, including secrets
-scoped to it, so run `./sbx.configure-secrets.sh` again first unless you used `--global`.
-Also recreate the sandbox after adding a secret for the first time.
-
-Each user stores their own tokens with `./sbx.configure-secrets.sh`. The GitHub placeholders in
-`sbxenv.yaml` are fixed names, not secrets, so the file works for everyone.
+scoped to it; the next `sbx env run` reloads them from the host `.env` file.
 
 ### Isolation
 

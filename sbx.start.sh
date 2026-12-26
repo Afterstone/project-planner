@@ -2,7 +2,8 @@
 # Build the sandbox image, load it into sbx and start OpenCode.
 # Requires Docker (e.g. OrbStack) to be running, and sbx.
 #
-# Run ./sbx.configure-secrets.sh first, to keep real keys out of the mounted workspace.
+# Secrets are loaded from ~/.config/opencode/project-planner/.env by the
+# lifecycle.initialize entry in sbxenv.yaml.
 #
 # An existing sandbox keeps its old image. After changing sbx.Dockerfile,
 # run `sbx env rm` first (this discards anything stored only in the sandbox).
