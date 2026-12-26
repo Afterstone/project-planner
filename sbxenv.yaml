@@ -1,0 +1,17 @@
+schemaVersion: '1'
+name: project-planner
+agent: opencode
+workspace: .
+# additionalWorkspaces:
+#   - path: ../shared-docs
+#     readOnly: true
+ports:
+  - sandbox: 8000
+    host: 8000
+kits:
+  - docker.io/sbx/playwright:1.61.1
+sandboxOptions:
+  template: my-opencode-tools:v2
+  pullPolicy: never
+  cpus: 4
+  memory: 8g
