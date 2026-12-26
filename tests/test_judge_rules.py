@@ -386,6 +386,30 @@ def test_judge_rule_rejects_invalid_ids(case: tuple[object, str]) -> None:
     assert str(exc_info.value) == message
 
 
+def test_rule_patch_normalizes_text_and_preserves_enabled_flag() -> None:
+    enabled_patch = RulePatch(id="  clarity  ", title="  Clarity  ", instruction="  Be clear.  ", enabled=True)
+    disabled_patch = RulePatch(id="clarity", title="Clarity", instruction="Be clear.", enabled=False)
+
+    assert enabled_patch.id == "clarity"
+    assert enabled_patch.title == "Clarity"
+    assert enabled_patch.instruction == "Be clear."
+    assert enabled_patch.enabled is True
+    assert disabled_patch.enabled is False
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"id": "ok", "title": "  "}, "title must not be empty"),
+        ({"id": "ok", "instruction": "  "}, "instruction must not be empty"),
+        ({"id": "ok", "enabled": 1}, "enabled must be a boolean"),
+    ],
+)
+def test_rule_patch_rejects_invalid_values(kwargs: Mapping[str, object], message: str) -> None:
+    with pytest.raises(RuleValidationError, match=message):
+        RulePatch(**cast("dict[str, Any]", kwargs))
+
+
 @given(rule_set=_rule_sets())
 def test_rule_set_exposes_ordered_rules_and_enabled_subset(rule_set: JudgeRuleSet) -> None:
     assert rule_set.rules == tuple(rule_set)
