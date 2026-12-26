@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
+from hypothesis.strategies import DrawFn, SearchStrategy
 
 from project_planner.judge_rules import (
     DEFAULT_RULE_SET,
@@ -169,125 +173,339 @@ def test_load_rule_set_explicit_missing_file_raises(tmp_path: Path) -> None:
         load_rule_set(tmp_path / "nope.yaml")
 
 
-def test_rule_set_supports_programmatic_append_replace_update_and_remove() -> None:
-    base = JudgeRuleSet(
-        (
-            JudgeRule(id="one", title="One", instruction="First."),
-            JudgeRule(id="stays", title="Stays", instruction="Still enabled."),
+def _is_nonblank(value: str) -> bool:
+    return bool(value.strip())
+
+
+def _is_invalid_rule_id(value: str) -> bool:
+    stripped = value.strip()
+    return bool(stripped) and _RULE_ID_PATTERN.fullmatch(stripped) is None
+
+
+_VALID_RULE_IDS: SearchStrategy[str] = st.from_regex(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", fullmatch=True)
+_NONBLANK_TEXT: SearchStrategy[str] = st.text(min_size=1, max_size=20).filter(_is_nonblank)
+_RULE_ID_PATTERN = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+_PADDING = st.sampled_from(("", " ", "  ", "\t", "\n"))
+
+
+@st.composite
+def _padded_text(draw: DrawFn, values: SearchStrategy[str]) -> str:
+    value = draw(values)
+    return f"{draw(_PADDING)}{value}{draw(_PADDING)}"
+
+
+_RULE_ID_WITH_PADDING = _padded_text(_VALID_RULE_IDS)
+_RULE_TEXT = _padded_text(_NONBLANK_TEXT)
+
+
+@st.composite
+def _rule_sets(draw: DrawFn, *, min_size: int = 1, max_size: int = 5) -> JudgeRuleSet:
+    ids = draw(st.lists(_VALID_RULE_IDS, unique=True, min_size=min_size, max_size=max_size))
+    enabled_flags = draw(st.lists(st.booleans(), min_size=len(ids), max_size=len(ids)))
+    if not any(enabled_flags):
+        enabled_flags[0] = True
+    rules: list[JudgeRule] = []
+    for rule_id, is_enabled in zip(ids, enabled_flags, strict=True):
+        rules.append(
+            JudgeRule(
+                id=draw(_padded_text(st.just(rule_id))),
+                title=draw(_RULE_TEXT),
+                instruction=draw(_RULE_TEXT),
+                enabled=is_enabled,
+            )
+        )
+    return JudgeRuleSet(tuple(rules))
+
+
+@st.composite
+def _invalid_rule_ids(draw: DrawFn) -> tuple[object, str]:
+    kind = draw(st.sampled_from(("not-a-string", "empty", "bad-format")))
+    if kind == "not-a-string":
+        raw_id = draw(st.one_of(st.none(), st.integers(), st.booleans(), st.lists(st.text(max_size=3), max_size=2)))
+        return raw_id, f"Judge rule id must be a string, got {type(raw_id).__name__}."
+    if kind == "empty":
+        raw_id = draw(st.text(alphabet=" \t\n\r\f\v", max_size=5))
+        return raw_id, "Judge rule id must not be empty."
+    raw_id = draw(st.text(min_size=1, max_size=12).filter(_is_invalid_rule_id))
+    return raw_id, (f"Judge rule id {raw_id.strip()!r} must be lowercase kebab-case (letters, digits, and single hyphens, starting with a letter).")
+
+
+@st.composite
+def _rule_sets_with_new_rule(draw: DrawFn) -> tuple[JudgeRuleSet, JudgeRule]:
+    rule_set = draw(_rule_sets())
+    new_id = draw(_VALID_RULE_IDS.filter(lambda rule_id: rule_id not in rule_set.ids))
+    new_rule = JudgeRule(
+        id=draw(_padded_text(st.just(new_id))),
+        title=draw(_RULE_TEXT),
+        instruction=draw(_RULE_TEXT),
+        enabled=draw(st.booleans()),
+    )
+    return rule_set, new_rule
+
+
+@st.composite
+def _rule_sets_with_replacement(draw: DrawFn) -> tuple[JudgeRuleSet, JudgeRule, JudgeRule]:
+    rule_set = draw(_rule_sets())
+    target = draw(st.sampled_from(rule_set.rules))
+    replacement = JudgeRule(
+        id=draw(_padded_text(st.just(target.id))),
+        title=draw(_RULE_TEXT),
+        instruction=draw(_RULE_TEXT),
+        enabled=True,
+    )
+    return rule_set, target, replacement
+
+
+@st.composite
+def _update_cases(draw: DrawFn) -> tuple[JudgeRuleSet, JudgeRule, str | None, str | None, bool | None]:
+    rule_set = draw(_rule_sets())
+    target = draw(st.sampled_from(rule_set.rules))
+    title = draw(st.one_of(st.none(), _RULE_TEXT))
+    instruction = draw(st.one_of(st.none(), _RULE_TEXT))
+    enabled = draw(st.one_of(st.none(), st.booleans()))
+    return rule_set, target, title, instruction, enabled
+
+
+@st.composite
+def _rule_sets_with_removal_target(draw: DrawFn) -> tuple[JudgeRuleSet, JudgeRule]:
+    rule_set = draw(_rule_sets())
+    target = draw(st.sampled_from(rule_set.rules))
+    return rule_set, target
+
+
+@st.composite
+def _apply_cases(draw: DrawFn) -> tuple[JudgeRuleSet, tuple[RulePatch, ...]]:
+    other_ids = draw(st.lists(_VALID_RULE_IDS.filter(lambda rule_id: rule_id != "guard"), unique=True, max_size=4))
+    new_ids = draw(
+        st.lists(
+            _VALID_RULE_IDS.filter(lambda rule_id: rule_id != "guard" and rule_id not in other_ids),
+            unique=True,
+            max_size=3,
         )
     )
+    guard = JudgeRule(id="guard", title="Guard", instruction="Always enabled.")
+    other_rules: list[JudgeRule] = []
+    enabled_flags = draw(st.lists(st.booleans(), min_size=len(other_ids), max_size=len(other_ids)))
+    for rule_id, is_enabled in zip(other_ids, enabled_flags, strict=True):
+        other_rules.append(
+            JudgeRule(
+                id=draw(_padded_text(st.just(rule_id))),
+                title=draw(_RULE_TEXT),
+                instruction=draw(_RULE_TEXT),
+                enabled=is_enabled,
+            )
+        )
+    base = JudgeRuleSet((guard, *other_rules))
+    patch_count = draw(st.integers(min_value=0, max_value=6))
+    known_ids = list(other_ids)
+    next_new_index = 0
+    patches: list[RulePatch] = []
+    for _ in range(patch_count):
+        can_add_new = next_new_index < len(new_ids)
+        can_update = bool(known_ids)
+        if not can_add_new and not can_update:
+            break
+        add_new = can_add_new and (not can_update or draw(st.booleans()))
+        if add_new:
+            patch_id = new_ids[next_new_index]
+            next_new_index += 1
+            known_ids.append(patch_id)
+            patches.append(
+                RulePatch(
+                    id=patch_id,
+                    title=draw(_RULE_TEXT),
+                    instruction=draw(_RULE_TEXT),
+                    enabled=draw(st.one_of(st.none(), st.booleans())),
+                )
+            )
+        else:
+            patch_id = draw(st.sampled_from(known_ids))
+            patches.append(
+                RulePatch(
+                    id=patch_id,
+                    title=draw(st.one_of(st.none(), _RULE_TEXT)),
+                    instruction=draw(st.one_of(st.none(), _RULE_TEXT)),
+                    enabled=draw(st.one_of(st.none(), st.booleans())),
+                )
+            )
+    return base, tuple(patches)
 
-    appended = base.with_rule(JudgeRule(id="two", title="Two", instruction="Second."))
-    replaced = appended.with_rule(JudgeRule(id="one", title="Updated", instruction="First updated."))
-    updated = replaced.update("two", enabled=False, title="Disabled")
-    removed = updated.without_rule("one")
 
-    assert appended.ids == ("one", "stays", "two")
-    assert base.require("one").title == "One"
-    assert replaced.require("one").title == "Updated"
-    assert updated.require("two") == JudgeRule(id="two", title="Disabled", instruction="Second.", enabled=False)
-    assert removed.ids == ("stays", "two")
-    assert removed.enabled_rules == (JudgeRule(id="stays", title="Stays", instruction="Still enabled."),)
+def _expected_apply(base: JudgeRuleSet, patches: tuple[RulePatch, ...]) -> JudgeRuleSet:
+    rules_by_id = {rule.id: rule for rule in base.rules}
+    order = [rule.id for rule in base.rules]
+    for patch in patches:
+        existing = rules_by_id.get(patch.id)
+        if existing is None:
+            assert patch.title is not None
+            assert patch.instruction is not None
+            rule = JudgeRule(
+                id=patch.id,
+                title=patch.title,
+                instruction=patch.instruction,
+                enabled=True if patch.enabled is None else patch.enabled,
+            )
+            order.append(patch.id)
+        else:
+            rule = JudgeRule(
+                id=existing.id,
+                title=existing.title if patch.title is None else patch.title,
+                instruction=existing.instruction if patch.instruction is None else patch.instruction,
+                enabled=existing.enabled if patch.enabled is None else patch.enabled,
+            )
+        rules_by_id[patch.id] = rule
+    return JudgeRuleSet(tuple(rules_by_id[rule_id] for rule_id in order))
 
 
-def test_rule_set_apply_patches_updates_existing_and_adds_new_rules() -> None:
-    base = JudgeRuleSet((JudgeRule(id="one", title="One", instruction="First."),))
+@given(
+    raw_id=_RULE_ID_WITH_PADDING,
+    title=_RULE_TEXT,
+    instruction=_RULE_TEXT,
+    enabled=st.booleans(),
+)
+def test_judge_rule_normalizes_valid_values(raw_id: str, title: str, instruction: str, enabled: bool) -> None:
+    rule = JudgeRule(id=raw_id, title=title, instruction=instruction, enabled=enabled)
 
-    updated = base.apply(
-        [
+    assert rule.id == raw_id.strip()
+    assert rule.title == title.strip()
+    assert rule.instruction == instruction.strip()
+    assert rule.enabled is enabled
+
+
+@given(case=_invalid_rule_ids())
+@example(case=(1, "Judge rule id must be a string, got int."))
+@example(case=("", "Judge rule id must not be empty."))
+@example(case=("1bad", "Judge rule id '1bad' must be lowercase kebab-case (letters, digits, and single hyphens, starting with a letter)."))
+@example(case=("bad--id", "Judge rule id 'bad--id' must be lowercase kebab-case (letters, digits, and single hyphens, starting with a letter)."))
+def test_judge_rule_rejects_invalid_ids(case: tuple[object, str]) -> None:
+    raw_id, message = case
+
+    with pytest.raises(RuleValidationError) as exc_info:
+        JudgeRule(id=cast("Any", raw_id), title="Title", instruction="Instruction.")
+
+    assert str(exc_info.value) == message
+
+
+@given(rule_set=_rule_sets())
+def test_rule_set_exposes_ordered_rules_and_enabled_subset(rule_set: JudgeRuleSet) -> None:
+    assert rule_set.rules == tuple(rule_set)
+    assert len(rule_set) == len(rule_set.rules)
+    assert rule_set.ids == tuple(rule.id for rule in rule_set.rules)
+    assert len(set(rule_set.ids)) == len(rule_set.ids)
+    assert rule_set.enabled_rules == tuple(rule for rule in rule_set.rules if rule.enabled)
+    assert rule_set.enabled_rules
+    for rule in rule_set.rules:
+        assert rule_set.get(rule.id) == rule
+        assert rule_set.require(rule.id) == rule
+
+
+@given(case=_rule_sets_with_new_rule())
+def test_with_rule_appends_new_rule_and_preserves_order(case: tuple[JudgeRuleSet, JudgeRule]) -> None:
+    rule_set, new_rule = case
+    original = rule_set.rules
+
+    updated = rule_set.with_rule(new_rule)
+
+    assert updated.rules == (*original, new_rule)
+    assert updated.ids == (*rule_set.ids, new_rule.id)
+    assert rule_set.rules == original
+
+
+@given(case=_rule_sets_with_replacement())
+def test_with_rule_replaces_existing_rule_in_place(case: tuple[JudgeRuleSet, JudgeRule, JudgeRule]) -> None:
+    rule_set, target, replacement = case
+    original = rule_set.rules
+
+    updated = rule_set.with_rule(replacement)
+
+    assert updated.rules == tuple(replacement if rule.id == target.id else rule for rule in original)
+    assert updated.ids == rule_set.ids
+    assert rule_set.rules == original
+
+
+@given(case=_update_cases())
+def test_update_preserves_omitted_fields_and_immutability(
+    case: tuple[JudgeRuleSet, JudgeRule, str | None, str | None, bool | None],
+) -> None:
+    rule_set, target, title, instruction, enabled = case
+    original = rule_set.rules
+    expected_rule = JudgeRule(
+        id=target.id,
+        title=target.title if title is None else title.strip(),
+        instruction=target.instruction if instruction is None else instruction.strip(),
+        enabled=target.enabled if enabled is None else enabled,
+    )
+    another_rule_stays_enabled = any(rule.enabled for rule in rule_set.rules if rule.id != target.id)
+    if not (another_rule_stays_enabled or expected_rule.enabled):
+        with pytest.raises(RuleValidationError, match="At least one judge rule must be enabled"):
+            rule_set.update(target.id, title=title, instruction=instruction, enabled=enabled)
+    else:
+        updated = rule_set.update(target.id, title=title, instruction=instruction, enabled=enabled)
+        assert updated.rules == tuple(expected_rule if rule.id == target.id else rule for rule in original)
+        assert updated.ids == rule_set.ids
+        assert updated.require(target.id) == expected_rule
+
+    assert rule_set.rules == original
+
+
+@given(case=_rule_sets_with_removal_target())
+def test_without_rule_removes_target_preserving_order(case: tuple[JudgeRuleSet, JudgeRule]) -> None:
+    rule_set, target = case
+    original = rule_set.rules
+    remaining = tuple(rule for rule in rule_set.rules if rule.id != target.id)
+
+    if not any(rule.enabled for rule in remaining):
+        with pytest.raises(RuleValidationError, match="At least one judge rule must be enabled"):
+            rule_set.without_rule(target.id)
+    else:
+        updated = rule_set.without_rule(target.id)
+        assert updated.rules == remaining
+        assert updated.ids == tuple(rule.id for rule in remaining)
+        assert updated.get(target.id) is None
+
+    assert rule_set.rules == original
+
+
+@given(case=_apply_cases())
+@example(
+    case=(
+        JudgeRuleSet((JudgeRule(id="one", title="One", instruction="First."),)),
+        (
             RulePatch(id="one", instruction="Revised first."),
             RulePatch(id="two", title="Two", instruction="Second."),
             RulePatch(id="three", title="Three", instruction="Third.", enabled=False),
-        ]
+        ),
     )
-
-    assert updated.ids == ("one", "two", "three")
-    assert updated.require("one") == JudgeRule(id="one", title="One", instruction="Revised first.")
-    assert updated.require("two").enabled is True
-    assert updated.require("three").enabled is False
-    assert base.ids == ("one",)
-
-
-def test_rule_set_update_preserves_omitted_fields() -> None:
-    base = JudgeRuleSet(
-        (
-            JudgeRule(id="one", title="One", instruction="First."),
-            JudgeRule(id="active", title="Active", instruction="Active rule."),
-        )
+)
+@example(
+    case=(
+        JudgeRuleSet(
+            (
+                JudgeRule(id="one", title="One", instruction="First.", enabled=False),
+                JudgeRule(id="active", title="Active", instruction="Active rule."),
+            )
+        ),
+        (RulePatch(id="one", title="Renamed"), RulePatch(id="one", instruction="Revised first.")),
     )
-    disabled = base.update("one", enabled=False)
-
-    renamed = disabled.update("one", title="Renamed")
-
-    assert renamed.require("one") == JudgeRule(id="one", title="Renamed", instruction="First.", enabled=False)
-    assert disabled.require("one") == JudgeRule(id="one", title="One", instruction="First.", enabled=False)
-
-
-def test_rule_set_update_replaces_instruction_and_preserves_other_fields() -> None:
-    base = JudgeRuleSet(
-        (
-            JudgeRule(id="one", title="One", instruction="First.", enabled=False),
-            JudgeRule(id="active", title="Active", instruction="Active rule."),
-        )
+)
+@example(
+    case=(
+        JudgeRuleSet(
+            (
+                JudgeRule(id="one", title="One", instruction="First."),
+                JudgeRule(id="two", title="Two", instruction="Second.", enabled=False),
+                JudgeRule(id="active", title="Active", instruction="Active rule."),
+            )
+        ),
+        (RulePatch(id="one", enabled=False), RulePatch(id="two", enabled=True)),
     )
+)
+def test_apply_matches_sequential_reference(case: tuple[JudgeRuleSet, tuple[RulePatch, ...]]) -> None:
+    base, patches = case
+    original = base.rules
 
-    updated = base.update("one", instruction="Revised first.")
-
-    assert updated.require("one") == JudgeRule(id="one", title="One", instruction="Revised first.", enabled=False)
-    assert base.require("one") == JudgeRule(id="one", title="One", instruction="First.", enabled=False)
-
-
-def test_rule_set_update_can_toggle_enabled() -> None:
-    base = JudgeRuleSet(
-        (
-            JudgeRule(id="one", title="One", instruction="First."),
-            JudgeRule(id="two", title="Two", instruction="Second."),
-        )
-    )
-
-    disabled = base.update("one", enabled=False)
-    reenabled = disabled.update("one", enabled=True)
-
-    assert disabled.require("one").enabled is False
-    assert disabled.enabled_rules == (JudgeRule(id="two", title="Two", instruction="Second."),)
-    assert reenabled.require("one").enabled is True
-    assert reenabled.enabled_rules == base.enabled_rules
-
-
-def test_rule_set_apply_preserves_omitted_fields_on_existing_rules() -> None:
-    base = JudgeRuleSet(
-        (
-            JudgeRule(id="one", title="One", instruction="First.", enabled=False),
-            JudgeRule(id="active", title="Active", instruction="Active rule."),
-        )
-    )
-    original_one = base.require("one")
-
-    renamed = base.apply([RulePatch(id="one", title="Renamed")])
-    reworded = base.apply([RulePatch(id="one", instruction="Revised first.")])
-
-    assert renamed.require("one") == JudgeRule(id="one", title="Renamed", instruction="First.", enabled=False)
-    assert reworded.require("one") == JudgeRule(id="one", title="One", instruction="Revised first.", enabled=False)
-    assert base.require("one") == original_one
-
-
-def test_rule_set_apply_can_toggle_enabled_on_existing_rules() -> None:
-    base = JudgeRuleSet(
-        (
-            JudgeRule(id="one", title="One", instruction="First."),
-            JudgeRule(id="two", title="Two", instruction="Second.", enabled=False),
-            JudgeRule(id="active", title="Active", instruction="Active rule."),
-        )
-    )
-    original = base
-
-    disabled = base.apply([RulePatch(id="one", enabled=False)])
-    reenabled = base.apply([RulePatch(id="two", enabled=True)])
-
-    assert disabled.require("one").enabled is False
-    assert disabled.require("one").instruction == "First."
-    assert reenabled.require("two") == JudgeRule(id="two", title="Two", instruction="Second.")
-    assert base == original
+    assert base.apply(patches) == _expected_apply(base, patches)
+    assert base.rules == original
 
 
 def test_rule_set_apply_requires_title_and_instruction_for_new_rules() -> None:
@@ -328,22 +546,21 @@ def test_rule_set_rejects_non_rule_entries_and_duplicate_ids() -> None:
         JudgeRuleSet((JudgeRule(id="same", title="A", instruction="A."), JudgeRule(id="same", title="B", instruction="B.")))
 
 
-def test_render_instructions_uses_enabled_rules_in_order() -> None:
-    rule_set = JudgeRuleSet(
+@given(rule_set=_rule_sets())
+@example(
+    rule_set=JudgeRuleSet(
         (
             JudgeRule(id="one", title="First", instruction="Check one."),
             JudgeRule(id="two", title="Second", instruction="Check two.", enabled=False),
             JudgeRule(id="three", title="Third", instruction="Check three."),
         )
     )
+)
+def test_render_instructions_uses_enabled_rules_in_order(rule_set: JudgeRuleSet) -> None:
+    expected_lines = [TASK_INSTRUCTION, "", "Rules:"]
+    expected_lines.extend(f"{index}. {rule.title}: {rule.instruction}" for index, rule in enumerate(rule_set.enabled_rules, start=1))
 
-    instructions = render_instructions(rule_set)
-
-    assert instructions.startswith(TASK_INSTRUCTION)
-    assert "1. First: Check one." in instructions
-    assert "2. Third: Check three." in instructions
-    assert "Second" not in instructions
-    assert "Check two." not in instructions
+    assert render_instructions(rule_set) == "\n".join(expected_lines)
 
 
 def test_rule_errors_share_a_base_error() -> None:
