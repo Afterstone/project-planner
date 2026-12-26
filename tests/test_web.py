@@ -15,6 +15,7 @@ import dspy
 import pytest
 from fastapi.testclient import TestClient
 
+import project_planner.assembly as assembly_module
 import project_planner.reviewers as reviewers_module
 import project_planner.web.app as web_app
 from project_planner.config import Settings
@@ -708,7 +709,7 @@ def test_board_loads_without_llm_credentials_and_review_reports_missing_config(m
     settings = _settings(openrouter_api_key=None, openrouter_model="anthropic/claude-sonnet-5.6")
     item = _item("1", "A good item", "Backlog")
     fake_client = _FakeProjectClient(_project(), (item,))
-    monkeypatch.setattr(web_app, "project_client_from_settings", lambda settings: fake_client)
+    monkeypatch.setattr(assembly_module, "project_client_from_settings", lambda settings: fake_client)
     client = TestClient(create_app(settings=settings))
 
     board = client.get("/api/board")
@@ -721,7 +722,7 @@ def test_board_loads_without_llm_credentials_and_review_reports_missing_config(m
     assert "OPENROUTER_API_KEY" in review.json()["error"]["message"]
 
 
-def test_default_service_factory_wires_refiner_for_refine_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_app_wires_refiner_for_refine_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     boundary = _stub_dspy(monkeypatch)
     rules_file = tmp_path / "judge_rules.yaml"
     rules_file.write_text(
@@ -732,7 +733,7 @@ def test_default_service_factory_wires_refiner_for_refine_endpoint(tmp_path: Pat
     fake_client = _FakeProjectClient(_project(), ())
     sentinel_lm = object()
 
-    monkeypatch.setattr(web_app, "project_client_from_settings", lambda settings: fake_client)
+    monkeypatch.setattr(assembly_module, "project_client_from_settings", lambda settings: fake_client)
     monkeypatch.setattr(reviewers_module, "build_lm", lambda settings: sentinel_lm)
     client = TestClient(create_app(settings=settings))
     item = _item("7", "A vague item", "Backlog", body="Search is slow.")
@@ -781,7 +782,7 @@ def test_app_shares_one_reviewer_build_across_review_and_refine_requests(tmp_pat
         built_settings.append(settings_arg)
         return sentinel_lm
 
-    monkeypatch.setattr(web_app, "project_client_from_settings", lambda settings: fake_client)
+    monkeypatch.setattr(assembly_module, "project_client_from_settings", lambda settings: fake_client)
     monkeypatch.setattr(reviewers_module, "build_lm", _fake_build_lm)
     client = TestClient(create_app(settings=settings))
 
@@ -826,7 +827,7 @@ def test_app_reports_broken_rules_before_missing_llm_config(tmp_path: Path, monk
     )
     item = _item("1", "A good item", "Backlog")
     fake_client = _FakeProjectClient(_project(), (item,))
-    monkeypatch.setattr(web_app, "project_client_from_settings", lambda settings: fake_client)
+    monkeypatch.setattr(assembly_module, "project_client_from_settings", lambda settings: fake_client)
     client = TestClient(create_app(settings=settings))
 
     review = client.post("/api/items/review", json=_item_json(item))
@@ -849,7 +850,7 @@ def test_two_apps_do_not_share_a_reviewer_build(tmp_path: Path, monkeypatch: pyt
         return sentinel_lm
 
     monkeypatch.setattr(reviewers_module, "build_lm", _fake_build_lm)
-    monkeypatch.setattr(web_app, "project_client_from_settings", lambda settings: _FakeProjectClient(_project(), ()))
+    monkeypatch.setattr(assembly_module, "project_client_from_settings", lambda settings: _FakeProjectClient(_project(), ()))
     first_rules = tmp_path / "first.yaml"
     first_rules.write_text(
         "rules:\n  - id: first-rule\n    title: First rule\n    instruction: First instruction.\n",
@@ -879,7 +880,7 @@ def test_two_apps_do_not_share_a_reviewer_build(tmp_path: Path, monkeypatch: pyt
     assert all("Second instruction." in signature.instructions for signature in boundary.signatures[2:])
 
 
-def test_default_service_factory_uses_configured_owner_and_board(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_app_uses_configured_owner_and_board(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings(github_project_token="ghp_example", github_project_owner="OtherOwner", github_project_number=42)
     item = _item("1", "A good item", "Backlog")
     calls: list[tuple[str, int]] = []
@@ -905,7 +906,7 @@ def test_default_service_factory_uses_configured_owner_and_board(monkeypatch: py
         built_with.append(settings_arg)
         return _RecordingProjectClient()
 
-    monkeypatch.setattr(web_app, "project_client_from_settings", _fake_project_client)
+    monkeypatch.setattr(assembly_module, "project_client_from_settings", _fake_project_client)
     client = TestClient(create_app(settings=settings))
 
     response = client.get("/api/board")
@@ -916,7 +917,7 @@ def test_default_service_factory_uses_configured_owner_and_board(monkeypatch: py
     assert [entry["id"] for entry in response.json()["items"]] == ["1"]
 
 
-def test_default_service_factory_reports_missing_project_token() -> None:
+def test_app_reports_missing_project_token() -> None:
     response = TestClient(create_app(settings=_settings(github_project_token=None))).get("/api/board")
 
     assert response.status_code == 503

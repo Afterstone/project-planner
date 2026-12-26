@@ -10,18 +10,15 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from project_planner.config import Settings, get_settings
 from project_planner.github import (
     DEFAULT_STATUS_FIELD,
     REVIEW_COLUMNS,
     ProjectInfo,
     ProjectItem,
     filter_items_by_status,
-    project_client_from_settings,
 )
 from project_planner.quality import QualityAssessment
 from project_planner.refinement import ConversationMessage, RefinementError, RefinementResult
-from project_planner.reviewers import LLMReviewers
 
 __all__ = [
     "BacklogService",
@@ -30,7 +27,6 @@ __all__ = [
     "QualityJudge",
     "RefinementAssistant",
     "ReviewReport",
-    "service_from_settings",
 ]
 
 
@@ -173,31 +169,3 @@ class BacklogService:
             if progress is not None:
                 progress(review)
         return ReviewReport(project=project, columns=self._columns, items=tuple(reviews))
-
-
-def service_from_settings(
-    settings: Settings | None = None,
-    *,
-    judge: QualityJudge | None = None,
-    refiner: RefinementAssistant | None = None,
-) -> BacklogService:
-    """Build the shared service for the board and LLM configured in ``settings``.
-
-    Without an injected ``judge``, the judge rules and LLM are loaded eagerly through one
-    :class:`LLMReviewers` assembly shared by quality review and refinement.
-    """
-    settings = settings or get_settings()
-    project_client = project_client_from_settings(settings)
-    if judge is None:
-        reviewers = LLMReviewers(settings)
-        reviewers.ensure()
-        judge = reviewers.quality_judge
-        if refiner is None:
-            refiner = reviewers.item_refiner
-    return BacklogService(
-        project_client,
-        judge,
-        owner=settings.github_project_owner,
-        number=settings.github_project_number,
-        refiner=refiner,
-    )

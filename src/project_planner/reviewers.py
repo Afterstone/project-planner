@@ -14,21 +14,25 @@ from project_planner.refinement import ConversationMessage, ItemRefiner, Refinem
 __all__ = ["LLMReviewers"]
 
 
-class _QualityJudgeHandle:
-    """Lazy ``QualityJudge`` handle that triggers the shared build on first use."""
+class LLMReviewers:
+    """Build the rule snapshot, LM, and LLM reviewers once, lazily and thread-safely.
 
-    def __init__(self, reviewers: LLMReviewers) -> None:
-        self._reviewers = reviewers
+    The instance implements both the quality-judge and refinement-assistant interfaces so one
+    shared collaborator serves a :class:`~project_planner.service.BacklogService`.
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._lock = threading.Lock()
+        self._built: tuple[ItemQualityJudge, ItemRefiner] | None = None
+
+    def ensure(self) -> None:
+        """Load the rules, build the LM, and construct both reviewers now if not built yet."""
+        self._build()
 
     def judge(self, *, title: str, description: str) -> QualityAssessment:
-        return self._reviewers._judge().judge(title=title, description=description)
-
-
-class _ItemRefinerHandle:
-    """Lazy ``RefinementAssistant`` handle that triggers the shared build on first use."""
-
-    def __init__(self, reviewers: LLMReviewers) -> None:
-        self._reviewers = reviewers
+        """Judge an item lazily through the shared build."""
+        return self._build()[0].judge(title=title, description=description)
 
     def refine(
         self,
@@ -37,28 +41,8 @@ class _ItemRefinerHandle:
         description: str,
         messages: Sequence[ConversationMessage],
     ) -> RefinementResult:
-        return self._reviewers._refiner().refine(title=title, description=description, messages=messages)
-
-
-class LLMReviewers:
-    """Build the rule snapshot, LM, and LLM reviewers once, lazily and thread-safely."""
-
-    def __init__(self, settings: Settings) -> None:
-        self._settings = settings
-        self._lock = threading.Lock()
-        self._built: tuple[ItemQualityJudge, ItemRefiner] | None = None
-        self.quality_judge = _QualityJudgeHandle(self)
-        self.item_refiner = _ItemRefinerHandle(self)
-
-    def ensure(self) -> None:
-        """Load the rules, build the LM, and construct both reviewers now if not built yet."""
-        self._build()
-
-    def _judge(self) -> ItemQualityJudge:
-        return self._build()[0]
-
-    def _refiner(self) -> ItemRefiner:
-        return self._build()[1]
+        """Continue a refinement conversation lazily through the shared build."""
+        return self._build()[1].refine(title=title, description=description, messages=messages)
 
     def _build(self) -> tuple[ItemQualityJudge, ItemRefiner]:
         if self._built is not None:

@@ -240,7 +240,11 @@ contains no CLI or rendering code, so the browser frontend calls the same method
 (`get_project()`, `list_backlog_items()`, `review_item()`, and `review_backlog(progress=..., on_start=...)`)
 while the CLI is just one presentation layer.
 
-The quality judge and conversational refiner are assembled together by `LLMReviewers` in
+The composition seam in `src/project_planner/assembly.py` (`ReviewAssembly`) wires settings into
+a `BacklogService`. Both the CLI (`eager=True`, validating the project token, rules, and LLM
+configuration before work starts) and the browser frontend (`eager=False`, sharing one lazy
+reviewer build across requests) build services through this seam. The quality judge and
+conversational refiner are assembled together by `LLMReviewers` in
 `src/project_planner/reviewers.py`, which loads one rule snapshot and one DSPy LM and shares both
 between the two capabilities.
 

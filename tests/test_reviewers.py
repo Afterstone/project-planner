@@ -84,7 +84,7 @@ def _write_rules(path: Path, *, rule_id: str, instruction: str) -> Path:
     return path
 
 
-def test_quality_judge_handle_builds_lazily_and_reuses_the_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_judge_builds_lazily_and_reuses_the_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     boundary = _stub_dspy(monkeypatch)
     built_settings: list[Settings] = []
     sentinel_lm = object()
@@ -98,11 +98,10 @@ def test_quality_judge_handle_builds_lazily_and_reuses_the_build(tmp_path: Path,
     settings = _settings(judge_rules_file=rules_file)
 
     reviewers = LLMReviewers(settings)
-    judge = reviewers.quality_judge
     assert built_settings == []
 
-    first = judge.judge(title="Add login", description="Users need to log in.")
-    second = judge.judge(title="Add login", description="Users need to log in.")
+    first = reviewers.judge(title="Add login", description="Users need to log in.")
+    second = reviewers.judge(title="Add login", description="Users need to log in.")
 
     assert first == QualityAssessment(is_well_written=True, score=4, feedback="Clear.", suggested_description="")
     assert second == first
@@ -130,10 +129,10 @@ def test_refiner_shares_the_judges_lm_and_rule_snapshot(tmp_path: Path, monkeypa
     settings = _settings(judge_rules_file=rules_file)
 
     reviewers = LLMReviewers(settings)
-    reviewers.quality_judge.judge(title="Add login", description="Users need to log in.")
+    reviewers.judge(title="Add login", description="Users need to log in.")
     _write_rules(rules_file, rule_id="second-rule", instruction="Second instruction.")
 
-    result = reviewers.item_refiner.refine(title="Add login", description="Users need to log in.", messages=[])
+    result = reviewers.refine(title="Add login", description="Users need to log in.", messages=[])
 
     assert result == RefinementResult(
         message="What should happen next?",
@@ -179,8 +178,8 @@ def test_ensure_builds_eagerly_and_is_idempotent(tmp_path: Path, monkeypatch: py
     reviewers.ensure()
 
     assert built_settings == [settings]
-    reviewers.quality_judge.judge(title="Add login", description="Users need to log in.")
-    reviewers.item_refiner.refine(title="Add login", description="Users need to log in.", messages=[])
+    reviewers.judge(title="Add login", description="Users need to log in.")
+    reviewers.refine(title="Add login", description="Users need to log in.", messages=[])
     assert built_settings == [settings]
     assert boundary.contexts == [{"lm": sentinel_lm}, {"lm": sentinel_lm}]
 
@@ -252,7 +251,7 @@ def test_failed_build_is_retried_on_the_next_call(tmp_path: Path, monkeypatch: p
 
     _write_rules(rules_file, rule_id="clear-goal", instruction="State the goal clearly.")
     reviewers.ensure()
-    assessment = reviewers.quality_judge.judge(title="Add login", description="Users need to log in.")
+    assessment = reviewers.judge(title="Add login", description="Users need to log in.")
 
     assert assessment.score == 4
     assert built_settings == [settings]
@@ -281,14 +280,14 @@ def test_concurrent_first_calls_build_once(tmp_path: Path, monkeypatch: pytest.M
     def _judge() -> None:
         barrier.wait()
         try:
-            reviewers.quality_judge.judge(title="Add login", description="Users need to log in.")
+            reviewers.judge(title="Add login", description="Users need to log in.")
         except Exception as exc:
             errors.append(exc)
 
     def _refine() -> None:
         barrier.wait()
         try:
-            reviewers.item_refiner.refine(title="Add login", description="Users need to log in.", messages=[])
+            reviewers.refine(title="Add login", description="Users need to log in.", messages=[])
         except Exception as exc:
             errors.append(exc)
 

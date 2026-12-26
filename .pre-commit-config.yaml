@@ -73,7 +73,7 @@ repos:
         files: ^\.github/(workflows|actions)/.*\.ya?ml$
       - id: zizmor
         name: zizmor
-        entry: uv run --frozen zizmor --config .github/config/zizmor.yml .
+        entry: uv run --frozen zizmor --offline --config .github/config/zizmor.yml .
         language: system
         pass_filenames: false
         always_run: true
