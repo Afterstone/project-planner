@@ -33,7 +33,9 @@ class ReviewAssembly:
 
     def service(self) -> BacklogService:
         """Return a service wired to the configured board and LLM reviewers."""
-        project_client = self._project_client or project_client_from_settings(self._settings)
+        project_client = self._project_client
+        if project_client is None:
+            project_client = project_client_from_settings(self._settings)
         if self._judge is not None:
             judge: QualityJudge = self._judge
             refiner: RefinementAssistant | None = self._refiner
