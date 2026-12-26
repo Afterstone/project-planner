@@ -5,5 +5,5 @@ COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /uvx /usr/local/bin/
 USER agent
 RUN uv python install 3.14
 
-# The workspace is shared with the host: keep the Linux venv out of its .venv
+# Keeps the Linux venv apart from a host .venv if the workspace is ever mounted directly
 ENV UV_PROJECT_ENVIRONMENT=/home/agent/.venvs/project-planner

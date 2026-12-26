@@ -25,10 +25,15 @@ prompt() {
 }
 
 # ${scope[@]+...} keeps an empty array from failing under `set -u` in macOS bash
-for var in GITHUB_PROJECT_TOKEN GITHUB_REPO_TOKEN; do
+# Placeholders are fixed so that the committed sbxenv.yaml works for every user. Each needs
+# its own, as both tokens go to the same host.
+for secret in \
+    GITHUB_PROJECT_TOKEN:sbx-cs-github-project-token \
+    GITHUB_REPO_TOKEN:sbx-cs-github-repo-token; do
+    var=${secret%%:*}
     if prompt "$var"; then
         printf '%s' "$value" | sbx secret set-custom ${scope[@]+"${scope[@]}"} \
-            --host api.github.com --env "$var" --value-stdin
+            --host api.github.com --env "$var" --placeholder "${secret#*:}" --value-stdin
     fi
 done
 

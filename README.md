@@ -11,6 +11,9 @@ uv sync
 cp .env.example .env   # then fill in the secrets in .env
 ```
 
+The `.env` file is optional: plain environment variables work too. If you use the
+[sandbox](#sandbox), keep real keys out of `.env`, because the sandbox can read it.
+
 ### Git hooks
 
 Git hooks are managed by [prek](https://github.com/j178/prek) and configured in `.pre-commit-config.yaml`.
@@ -43,17 +46,27 @@ then `./sbx.start.sh`. Removal discards anything stored only in the sandbox, inc
 scoped to it, so run `./sbx.configure-secrets.sh` again first unless you used `--global`.
 Also recreate the sandbox after adding a secret for the first time.
 
-The repo is mounted writable in the sandbox:
+Each user stores their own tokens with `./sbx.configure-secrets.sh`. The GitHub placeholders in
+`sbxenv.yaml` are fixed names, not secrets, so the file works for everyone.
 
-- The agent can edit the scripts above, which run on the host. Review changes to them before
-  running them.
-- The agent can read `.env` through the shell (`opencode.jsonc` only blocks its read and edit
-  tools). Keep real keys out of `.env` and store them with `./sbx.configure-secrets.sh`.
+### Isolation
+
+The sandbox uses [clone mode](https://docs.docker.com/sandboxes-cli/workflows/git/#clone-mode):
+the agent works in a private clone, and this repo is mounted read-only. It cannot change your
+files, host scripts or Git hooks, but it can read everything in the repo, including ignored files.
+
+- The clone holds committed work only. Commit before creating the sandbox.
+- Ask the agent to commit on a branch, then run `git fetch sandbox-project-planner` while the
+  sandbox is running. Review changes to the host scripts before checking the branch out.
+- Fetch before `sbx env rm`, which deletes the clone.
+- The clone has no `.env`, although the read-only mount of this repo still exposes yours. The
+  sandbox's settings are under `env:` in `sbxenv.yaml`; recreate the sandbox after changing them.
 
 ## Configuration
 
 All settings are read from environment variables, falling back to `.env` in the project root
-(environment variables win over `.env`).
+(environment variables win over `.env`). A missing `.env` is ignored, so deployments can set
+environment variables only. A relative `JUDGE_RULES_FILE` is resolved from the working directory.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -108,7 +121,7 @@ DSPy is configured in `src/project_planner/llm.py` using its native routes:
 - **Ollama** — `dspy.LM("ollama/<OLLAMA_MODEL>", api_base=OLLAMA_BASE_URL)`
 - **LM Studio** — `dspy.LM("openai/<LMSTUDIO_MODEL>", api_base=LMSTUDIO_BASE_URL, model_type="chat")`
 
-To switch providers, change `LLM_PROVIDER` and the corresponding model in `.env`.
+To switch providers, change `LLM_PROVIDER` and the corresponding model.
 
 ## Command line
 
@@ -255,7 +268,7 @@ configurable judge rules as the quality review.
 The stream emits `start` (project, columns, items, total), `review` (one item review), `done`
 (counts), and `failed` (an error payload) events.
 
-The server has no authentication and uses the credentials in `.env`, so it binds to
+The server has no authentication and uses the configured credentials, so it binds to
 `127.0.0.1` by default; only pass `--host 0.0.0.0` on a network you trust. Review endpoints
 reject cross-site browser requests (`Sec-Fetch-Site`) so another website cannot spend your
 LLM credits through a local server.
