@@ -3,7 +3,7 @@
 - Status: proposed
 - Deciders: project maintainers
 - Date: 2026-12-26
-- Technical Story: #19
+- Technical Story/Issue: #19
 - Tags: architecture, experimentation, dataset
 
 ## Context and Problem Statement
