@@ -28,39 +28,115 @@ uv run prek run --all-files   # run every hook manually
 ## Sandbox
 
 [OpenCode](https://opencode.ai) can run in a Docker sandbox defined by `sbxenv.yaml` and
-`sbx.Dockerfile`. You need `sbx` and a running Docker engine (e.g. OrbStack). Run these from the host:
+`sbx.Dockerfile`. The sandbox uses [clone mode](https://docs.docker.com/sandboxes-cli/workflows/git/#clone-mode):
+the agent works in a private Git clone inside the sandbox, while this repo is mounted read-only at
+`/run/sandbox/source`.
 
-```bash
-./sbx.start.sh               # build the image and start OpenCode
-./sbx.shell.sh               # open a shell in the sandbox
-./planner.serve.sh           # serve the web UI on http://127.0.0.1:8000
-```
+### Host setup
+
+Do this once on the host:
+
+1. Clone this repository and install a Docker engine (e.g. OrbStack), the `sbx` CLI, and sign in
+   with `sbx login`. If you also develop on the host, complete [Setup](#setup) and
+   [Git hooks](#git-hooks).
+2. Create the host secrets file outside the repository. It must contain the credentials listed in `./sbxenv.yaml` under "Load secrets":
+
+   ```bash
+   mkdir -p ~/.config/opencode/project-planner
+   vim ~/.config/opencode/project-planner/.env
+   chmod 600 ~/.config/opencode/project-planner/.env
+   ```
+
+   Set `GITHUB_PROJECT_TOKEN`, `GITHUB_REPO_TOKEN`, and `OPENROUTER_API_KEY`. The
+   `lifecycle.initialize` entry in `sbxenv.yaml` runs `scripts/load-secret.sh` for each secret,
+   which stores it in the sandbox's secret store under the placeholder used by `env:`. The
+   placeholders in `sbxenv.yaml` are fixed names, not secrets, so the file works for everyone.
+3. Commit your work on the host. Clone mode creates the sandbox clone from the host's checked-out
+   branch and includes only committed work. Uncommitted and untracked files are not in the clone.
+4. Start the sandbox:
+
+   ```bash
+   ./sbx.start.sh               # build the image, create the sandbox, and start OpenCode
+   ./sbx.shell.sh               # open a shell in the private clone
+   ./planner.serve-dev.sh       # serve the web UI with hot reload on http://127.0.0.1:8000
+   ./planner.serve-prod.sh      # serve the web UI without hot reload
+   ```
 
 The server listens on `0.0.0.0` inside the sandbox, and the port is published on the host's
-loopback interface only. Only port 8000 is published, so passing `--port` to `planner.serve.sh`
+loopback interface only. Only port 8000 is published, so passing `--port` to either serve script
 makes the UI unreachable from the host.
 
-Secrets live outside the sandbox in `~/.config/opencode/project-planner/.env` on the host. The
-`lifecycle.initialize` entry in `sbxenv.yaml` runs `scripts/load-secret.sh` for each secret,
-which stores it in the sandbox's secret store under the placeholder used by `env:`. The
-placeholders in `sbxenv.yaml` are fixed names, not secrets, so the file works for everyone.
+An existing sandbox keeps its old image and workspace mode. After changing `sbx.Dockerfile` or
+`workspace.clone`, run `sbx env rm` and then `./sbx.start.sh`. Removal discards anything stored
+only in the sandbox, including secrets scoped to it; the next start reloads them from the host
+secrets file.
 
-An existing sandbox keeps its old image. After changing `sbx.Dockerfile`, run `sbx env rm` and
-then `./sbx.start.sh`. Removal discards anything stored only in the sandbox, including secrets
-scoped to it; the next `sbx env run` reloads them from the host `.env` file.
+### Workspace
 
-### Isolation
+Clone mode is configured by `workspace.clone: true` in `sbxenv.yaml` and is fixed when the
+sandbox is created. The clone starts on the branch checked out on the host at that moment; it is
+not linked to the host worktree, so the agent cannot change your host files, scripts, or Git
+hooks. The host repository remains readable, including ignored files such as `.env`, at
+`/run/sandbox/source`; keep real secrets in the host secrets file instead.
 
-The sandbox uses [clone mode](https://docs.docker.com/sandboxes-cli/workflows/git/#clone-mode):
-the agent works in a private clone, and this repo is mounted read-only. It cannot change your
-files, host scripts or Git hooks, but it can read everything in the repo, including ignored files.
+To bring host commits made after the sandbox was created into the clone, fetch the read-only host
+repository from inside the sandbox:
 
-- The clone holds committed work only. Commit before creating the sandbox.
-- Ask the agent to commit on a branch, then run `git fetch sandbox-project-planner` while the
-  sandbox is running. Review changes to the host scripts before checking the branch out.
-- Fetch before `sbx env rm`, which deletes the clone.
-- The clone has no `.env`, although the read-only mount of this repo still exposes yours. The
-  sandbox's settings are under `env:` in `sbxenv.yaml`; recreate the sandbox after changing them.
+```bash
+git fetch /run/sandbox/source <branch>
+git merge FETCH_HEAD
+```
+
+The sandbox's settings are under `env:` in `sbxenv.yaml`; recreate the sandbox after changing them.
+
+### Copying changes back to the host
+
+Changes come back through Git, not through the host worktree. Inside the sandbox, create a branch
+before editing and commit the work you want to transfer:
+
+```bash
+git switch -c feat/my-feature
+# edit and test, then commit
+git add -A
+git commit -m "Describe the change"
+```
+
+From the host, while the sandbox is running, fetch the sandbox remote:
+
+```bash
+git fetch sandbox-project-planner
+git log --oneline --decorate HEAD..sandbox-project-planner/feat/my-feature
+git diff HEAD...sandbox-project-planner/feat/my-feature
+```
+
+The remote name is `sandbox-<name>` from `sbxenv.yaml`. Integrate the branch or selected files as
+usual:
+
+```bash
+# Create a new local branch from the sandbox branch
+git switch -c feat/my-feature sandbox-project-planner/feat/my-feature
+
+# Or merge it into a branch that already exists on the host
+git switch feat/my-feature
+git merge sandbox-project-planner/feat/my-feature
+
+# Or copy just specific files back
+git checkout sandbox-project-planner/feat/my-feature -- path/to/file
+```
+
+`sbx stop` makes the `sandbox-project-planner` remote unavailable until the sandbox starts again,
+and `sbx rm` removes both the sandbox and the remote. Fetch or merge anything you need before
+removing the sandbox: removal deletes the clone, and uncommitted work in it is lost.
+
+For uncommitted files or generated output that should not be committed, copy them directly while
+the sandbox is running:
+
+```bash
+sbx cp project-planner:/absolute/path/in/clone/to/file ./destination
+```
+
+The sandbox path must be absolute. Future invocations should still commit changes through the
+sandbox branch and fetch them with Git.
 
 ## Configuration
 

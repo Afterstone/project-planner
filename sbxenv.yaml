@@ -1,10 +1,10 @@
 schemaVersion: '1'
 name: project-planner
 agent: opencode
-# The agent works in a private clone; this repo is mounted read-only
+# The agent works in a private clone; this repo is mounted read-only.
 workspace:
   path: .
-  clone: false
+  clone: true
 # additionalWorkspaces:
 #   - path: ../shared-docs
 #     readOnly: true
