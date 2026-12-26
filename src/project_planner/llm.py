@@ -216,6 +216,9 @@ def _parse_role_max_tokens(value: int | str | None, *, label: str, env_var: str,
 
 
 def _resolve_role_config(settings: Settings, role: LLMRole) -> _LMRequest:
+    if role not in _ROLE_ENV_PREFIX:
+        supported = ", ".join(_ROLE_ENV_PREFIX)
+        raise LLMConfigError(f"Unknown LLM role {role!r}. Expected one of: {supported}.")
     env_prefix = _ROLE_ENV_PREFIX[role]
     label = _ROLE_LABEL[role]
     configured = settings.role_llm(role)

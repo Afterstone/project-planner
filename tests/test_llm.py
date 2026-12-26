@@ -325,6 +325,20 @@ def test_missing_role_model_raises_readable_error_without_affecting_default_lm()
     assert build_lm(settings) is not None
 
 
+def test_unknown_role_raises_readable_error_without_affecting_default_lm() -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        openrouter_model="anthropic/claude-sonnet-5.6",
+    )
+
+    with pytest.raises(LLMConfigError) as exc_info:
+        build_role_lm("unknown", settings)  # type: ignore[arg-type]
+
+    assert str(exc_info.value) == "Unknown LLM role 'unknown'. Expected one of: strong, triager."
+    assert build_lm(settings) is not None
+
+
 def test_invalid_role_provider_raises_readable_error_without_affecting_default_lm() -> None:
     settings = _settings(
         llm_provider="openrouter",
