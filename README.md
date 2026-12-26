@@ -180,6 +180,16 @@ environment variables only. A relative `JUDGE_RULES_FILE` is resolved from the w
 | `LMSTUDIO_MODEL` | — | Model id loaded in LM Studio |
 | `OLLAMA_BASE_URL` | `http://localhost:11434/v1` | Ollama OpenAI-compatible server |
 | `OLLAMA_MODEL` | — | Installed Ollama model, e.g. `qwen3:8b` |
+| `LLM_STRONG_PROVIDER` | `LLM_PROVIDER` | Optional provider override for the strong role (**Rubric** discovery, generation, **Grading**) |
+| `LLM_STRONG_MODEL` | — | Model id required when building the strong-role client |
+| `LLM_STRONG_TEMPERATURE` | `LLM_TEMPERATURE` | Optional temperature override for the strong role |
+| `LLM_STRONG_MAX_TOKENS` | `LLM_MAX_TOKENS` | Optional max-token override for the strong role |
+| `LLM_STRONG_REASONING_EFFORT` | `LLM_REASONING_EFFORT` | Optional reasoning-effort override for the strong role |
+| `LLM_TRIAGER_PROVIDER` | `LLM_PROVIDER` | Optional provider override for the **Triager** role |
+| `LLM_TRIAGER_MODEL` | — | Model id required when building the **Triager** role client |
+| `LLM_TRIAGER_TEMPERATURE` | `LLM_TEMPERATURE` | Optional temperature override for the **Triager** role |
+| `LLM_TRIAGER_MAX_TOKENS` | `LLM_MAX_TOKENS` | Optional max-token override for the **Triager** role |
+| `LLM_TRIAGER_REASONING_EFFORT` | `LLM_REASONING_EFFORT` | Optional reasoning-effort override for the **Triager** role |
 
 ### GitHub tokens
 
@@ -344,6 +354,8 @@ not stop you from browsing items.
 The web code lives in `src/project_planner/web/`:
 
 - `app.py` — `create_app()` builds the FastAPI app, JSON endpoints, and the SSE review stream.
+- `conventions.py` — reusable cross-origin guard, error-envelope handler, backend call error
+  mapping, and SSE framing/response helpers for other route namespaces.
 - `serialization.py` — converts service dataclasses to JSON and maps backend errors to
   readable error payloads.
 - `static/` — `index.html`, `styles.css`, and `app.js`.

@@ -8,28 +8,32 @@ authentication, so it should not be exposed to untrusted networks.
 
 from __future__ import annotations
 
-import json
 import logging
 import queue
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr
-from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from project_planner.assembly import ReviewAssembly
 from project_planner.config import Settings, get_settings
-from project_planner.github import GitHubError, ProjectInfo, ProjectItem
-from project_planner.judge_rules import JudgeRulesError
-from project_planner.llm import LLMConfigError, describe_llm
-from project_planner.llm_response import LLMResponseError
-from project_planner.refinement import ConversationMessage, RefinementError
+from project_planner.github import ProjectInfo, ProjectItem
+from project_planner.llm import describe_llm
+from project_planner.refinement import ConversationMessage
 from project_planner.service import BacklogService, ItemReview, ReviewReport
+from project_planner.web.conventions import (
+    EXPECTED_BACKEND_ERRORS,
+    call_backend,
+    cross_origin_guard,
+    install_error_handlers,
+    sse_event,
+    sse_response,
+)
 from project_planner.web.serialization import (
     error_payload,
     serialize_item,
@@ -49,11 +53,9 @@ __all__ = [
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 _LOGGER = logging.getLogger(__name__)
-_T = TypeVar("_T")
 ServiceFactory = Callable[[], BacklogService]
 _EventQueue = queue.Queue[tuple[str, dict[str, object]] | None]
-_EXPECTED_ERRORS = (GitHubError, JudgeRulesError, LLMConfigError, LLMResponseError, RefinementError)
-_SAME_ORIGIN_FETCH_SITES = frozenset({"same-origin", "none"})
+_reject_cross_origin = cross_origin_guard()
 
 
 class ReviewItemRequest(BaseModel):
@@ -101,32 +103,6 @@ def _is_set(secret: SecretStr | None) -> bool:
     return bool(secret and secret.get_secret_value().strip())
 
 
-def _call(operation: Callable[[], _T]) -> _T:
-    """Run a backend call and translate failures into readable HTTP errors."""
-    try:
-        return operation()
-    except Exception as exc:
-        if not isinstance(exc, _EXPECTED_ERRORS):
-            _LOGGER.exception("Unexpected backend error in the web API")
-        status_code, body = error_payload(exc)
-        raise HTTPException(status_code=status_code, detail=body) from exc
-
-
-def _reject_cross_origin(request: Request) -> None:
-    """Block cross-site browser requests to review endpoints.
-
-    Browsers attach ``Sec-Fetch-Site`` to requests. Rejecting cross-site calls stops another
-    website from triggering LLM reviews on a local server; non-browser clients (which do not
-    send the header) are unaffected.
-    """
-    fetch_site = request.headers.get("sec-fetch-site")
-    if fetch_site is not None and fetch_site not in _SAME_ORIGIN_FETCH_SITES:
-        raise HTTPException(
-            status_code=403,
-            detail={"error": {"code": "cross_origin", "message": "Review actions must be started from the project-planner page.", "hint": ""}},
-        )
-
-
 def _validate_refine_messages(messages: Sequence[ConversationMessage]) -> None:
     if any(not message.content.strip() for message in messages):
         raise HTTPException(
@@ -140,10 +116,6 @@ def _validate_refine_messages(messages: Sequence[ConversationMessage]) -> None:
         )
 
 
-def _sse_event(event: str, data: dict[str, object]) -> str:
-    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
-
-
 def _register_refinement_route(app: FastAPI, factory: ServiceFactory) -> None:
     @app.post("/api/items/refine", dependencies=[Depends(_reject_cross_origin)])
     def refine_item(payload: RefineItemRequest) -> dict[str, object]:
@@ -154,7 +126,7 @@ def _register_refinement_route(app: FastAPI, factory: ServiceFactory) -> None:
             service = factory()
             return serialize_refinement(service.refine_item(payload.to_project_item(), messages))
 
-        return _call(run)
+        return call_backend(run, logger=_LOGGER)
 
 
 class _ClientDisconnected(Exception):
@@ -191,7 +163,7 @@ def _run_review(service_factory: ServiceFactory, events: _EventQueue, cancelled:
     except _ClientDisconnected:
         pass
     except Exception as exc:
-        if not isinstance(exc, _EXPECTED_ERRORS):
+        if not isinstance(exc, EXPECTED_BACKEND_ERRORS):
             _LOGGER.exception("Unexpected error while streaming reviews")
         _, body = error_payload(exc)
         events.put(("failed", body))
@@ -221,7 +193,7 @@ def _review_event_stream(service_factory: ServiceFactory) -> Iterator[str]:
             if item is None:
                 break
             event, data = item
-            yield _sse_event(event, data)
+            yield sse_event(event, data)
     finally:
         cancelled.set()
 
@@ -245,11 +217,7 @@ def create_app(settings: Settings | None = None, *, service_factory: ServiceFact
         openapi_url="/api/openapi.json",
     )
 
-    @app.exception_handler(StarletteHTTPException)
-    async def _handle_http_exception(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
-        detail = exc.detail
-        content = detail if isinstance(detail, dict) and "error" in detail else {"error": {"code": "http_error", "message": str(detail), "hint": ""}}
-        return JSONResponse(status_code=exc.status_code, content=content, headers=exc.headers)
+    install_error_handlers(app)
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
@@ -279,7 +247,7 @@ def create_app(settings: Settings | None = None, *, service_factory: ServiceFact
                 "items": [serialize_item(item) for item in items],
             }
 
-        return _call(load)
+        return call_backend(load, logger=_LOGGER)
 
     @app.post("/api/items/review", dependencies=[Depends(_reject_cross_origin)])
     def review_item(payload: ReviewItemRequest) -> dict[str, object]:
@@ -287,17 +255,13 @@ def create_app(settings: Settings | None = None, *, service_factory: ServiceFact
             service = factory()
             return serialize_review(service.review_item(payload.to_project_item()))
 
-        return _call(run)
+        return call_backend(run, logger=_LOGGER)
 
     _register_refinement_route(app, factory)
 
     @app.get("/api/reviews/stream", dependencies=[Depends(_reject_cross_origin)])
     def stream_reviews() -> StreamingResponse:
-        return StreamingResponse(
-            _review_event_stream(factory),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+        return sse_response(_review_event_stream(factory))
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

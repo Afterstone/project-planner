@@ -30,6 +30,16 @@ def test_defaults() -> None:
     assert settings.lmstudio_model is None
     assert settings.ollama_base_url == "http://localhost:11434/v1"
     assert settings.ollama_model is None
+    assert settings.llm_strong_provider is None
+    assert settings.llm_strong_model is None
+    assert settings.llm_strong_temperature is None
+    assert settings.llm_strong_max_tokens is None
+    assert settings.llm_strong_reasoning_effort is None
+    assert settings.llm_triager_provider is None
+    assert settings.llm_triager_model is None
+    assert settings.llm_triager_temperature is None
+    assert settings.llm_triager_max_tokens is None
+    assert settings.llm_triager_reasoning_effort is None
 
 
 def test_reads_values_from_dotenv(tmp_path: Path) -> None:
@@ -140,6 +150,78 @@ def test_unknown_provider_is_rejected() -> None:
 def test_unknown_reasoning_effort_is_rejected() -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, llm_reasoning_effort="turbo")
+
+
+def test_reads_role_specific_llm_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_STRONG_PROVIDER", "ollama")
+    monkeypatch.setenv("LLM_STRONG_MODEL", "qwen3:32b")
+    monkeypatch.setenv("LLM_STRONG_TEMPERATURE", "0.3")
+    monkeypatch.setenv("LLM_STRONG_MAX_TOKENS", "4096")
+    monkeypatch.setenv("LLM_STRONG_REASONING_EFFORT", "high")
+    monkeypatch.setenv("LLM_TRIAGER_PROVIDER", "openrouter")
+    monkeypatch.setenv("LLM_TRIAGER_MODEL", "deepseek/deepseek-v4.1-flash")
+    monkeypatch.setenv("LLM_TRIAGER_TEMPERATURE", "0.0")
+    monkeypatch.setenv("LLM_TRIAGER_MAX_TOKENS", "1024")
+    monkeypatch.setenv("LLM_TRIAGER_REASONING_EFFORT", "minimal")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.llm_strong_provider == "ollama"
+    assert settings.llm_strong_model == "qwen3:32b"
+    assert settings.llm_strong_temperature == 0.3
+    assert settings.llm_strong_max_tokens == 4096
+    assert settings.llm_strong_reasoning_effort == "high"
+    assert settings.llm_triager_provider == "openrouter"
+    assert settings.llm_triager_model == "deepseek/deepseek-v4.1-flash"
+    assert settings.llm_triager_temperature == 0.0
+    assert settings.llm_triager_max_tokens == 1024
+    assert settings.llm_triager_reasoning_effort == "minimal"
+
+
+def test_blank_role_specific_llm_values_are_ignored(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "LLM_STRONG_PROVIDER=\nLLM_STRONG_MODEL=\nLLM_STRONG_TEMPERATURE=\nLLM_STRONG_MAX_TOKENS=\nLLM_STRONG_REASONING_EFFORT=\n"
+        "LLM_TRIAGER_PROVIDER=\nLLM_TRIAGER_MODEL=\nLLM_TRIAGER_TEMPERATURE=\nLLM_TRIAGER_MAX_TOKENS=\nLLM_TRIAGER_REASONING_EFFORT=\n",
+        encoding="utf-8",
+    )
+
+    settings = Settings(_env_file=env_file)
+
+    assert settings.llm_strong_provider is None
+    assert settings.llm_strong_model is None
+    assert settings.llm_strong_temperature is None
+    assert settings.llm_strong_max_tokens is None
+    assert settings.llm_strong_reasoning_effort is None
+    assert settings.llm_triager_provider is None
+    assert settings.llm_triager_model is None
+    assert settings.llm_triager_temperature is None
+    assert settings.llm_triager_max_tokens is None
+    assert settings.llm_triager_reasoning_effort is None
+
+
+def test_invalid_role_specific_configuration_does_not_break_loading_other_settings() -> None:
+    settings = Settings(
+        _env_file=None,
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        llm_strong_max_tokens="lots",
+        llm_triager_provider="not-a-provider",
+        llm_triager_model="some-model",
+        llm_triager_temperature="hot",
+    )
+
+    assert settings.llm_provider == "openrouter"
+    assert settings.llm_strong_max_tokens == "lots"
+    assert settings.llm_triager_provider == "not-a-provider"
+    assert settings.llm_triager_temperature == "hot"
+
+
+def test_role_llm_rejects_unknown_role() -> None:
+    settings = Settings(_env_file=None)
+
+    with pytest.raises(ValueError, match="Unknown LLM role"):
+        settings.role_llm("unknown")  # type: ignore[arg-type]
 
 
 def test_secrets_are_not_in_repr() -> None:

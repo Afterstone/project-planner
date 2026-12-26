@@ -7,7 +7,7 @@ import pytest
 from dspy.clients.backend_selection import select_backend
 
 from project_planner.config import Settings
-from project_planner.llm import LLMConfigError, build_lm, configure_dspy, describe_llm
+from project_planner.llm import LLMConfigError, LLMRole, build_lm, build_role_lm, configure_dspy, describe_llm
 
 
 def _settings(**overrides: object) -> Settings:
@@ -96,8 +96,19 @@ def test_openrouter_strips_duplicate_provider_prefix() -> None:
 
 
 def test_openrouter_requires_api_key() -> None:
-    with pytest.raises(LLMConfigError, match="OPENROUTER_API_KEY"):
+    with pytest.raises(LLMConfigError) as exc_info:
         build_lm(_settings(llm_provider="openrouter", openrouter_api_key=None))
+
+    assert str(exc_info.value) == "openrouter is selected but OPENROUTER_API_KEY is not set. Add your key from https://openrouter.ai/keys to .env."
+
+
+def test_openrouter_requires_model() -> None:
+    with pytest.raises(LLMConfigError) as exc_info:
+        build_lm(_settings(llm_provider="openrouter", openrouter_api_key="sk-or-test", openrouter_model="  "))
+
+    assert (
+        str(exc_info.value) == "openrouter is selected but OPENROUTER_MODEL is not set. Set it to an OpenRouter model id such as 'anthropic/claude-sonnet-5.6'."
+    )
 
 
 def test_ollama_builds_native_lm() -> None:
@@ -119,8 +130,10 @@ def test_ollama_builds_native_lm() -> None:
 
 
 def test_ollama_requires_model() -> None:
-    with pytest.raises(LLMConfigError, match="OLLAMA_MODEL"):
+    with pytest.raises(LLMConfigError) as exc_info:
         build_lm(_settings(llm_provider="ollama", ollama_model=None))
+
+    assert str(exc_info.value) == "ollama is selected but OLLAMA_MODEL is not set. Set it to an installed Ollama model, e.g. 'qwen3:8b' (see `ollama list`)."
 
 
 def test_lmstudio_builds_native_chat_completions_lm() -> None:
@@ -157,8 +170,28 @@ def test_lmstudio_uses_configured_api_key() -> None:
 
 
 def test_lmstudio_requires_model() -> None:
-    with pytest.raises(LLMConfigError, match="LMSTUDIO_MODEL"):
+    with pytest.raises(LLMConfigError) as exc_info:
         build_lm(_settings(llm_provider="lmstudio", lmstudio_model=None))
+
+    assert (
+        str(exc_info.value) == "lmstudio is selected but LMSTUDIO_MODEL is not set. Set it to the model id shown by LM Studio's local server (GET /v1/models)."
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "field", "model", "expected_model"),
+    [
+        ("ollama", "ollama_model", "ollama/qwen3:8b", "qwen3:8b"),
+        ("lmstudio", "lmstudio_model", "openai/qwen/qwen3-8b", "qwen/qwen3-8b"),
+        ("lmstudio", "lmstudio_model", "lmstudio/qwen/qwen3-8b", "qwen/qwen3-8b"),
+    ],
+)
+def test_provider_models_strip_duplicate_prefix(provider: str, field: str, model: str, expected_model: str) -> None:
+    lm = build_lm(_settings(llm_provider=provider, **{field: model}))
+
+    selection = select_backend(lm)
+    assert selection.resolution is not None
+    assert selection.resolution.model == expected_model
 
 
 def test_configure_dspy_installs_global_lm() -> None:
@@ -193,6 +226,298 @@ def test_describe_llm_never_exposes_secrets() -> None:
     assert "google/gemini-3.8-flash" in description
     assert "api_key=set" in description
     assert "sk-or-super-secret" not in description
+
+
+def test_builds_independent_strong_and_triager_role_lms() -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        openrouter_model="anthropic/claude-sonnet-5.6",
+        llm_strong_provider="ollama",
+        llm_strong_model="qwen3:32b",
+        llm_strong_temperature=0.2,
+        llm_strong_max_tokens=4096,
+        llm_strong_reasoning_effort="high",
+        llm_triager_provider="openrouter",
+        llm_triager_model="deepseek/deepseek-v4.1-flash",
+        llm_triager_temperature=0.0,
+        llm_triager_max_tokens=1024,
+        llm_triager_reasoning_effort="minimal",
+    )
+
+    strong = build_role_lm("strong", settings)
+    triager = build_role_lm("triager", settings)
+    default = build_lm(settings)
+
+    strong_selection = select_backend(strong)
+    assert strong_selection.resolution is not None
+    assert strong_selection.resolution.provider == "ollama"
+    assert strong_selection.resolution.model == "qwen3:32b"
+    assert strong_selection.clients["api_base"] == "http://localhost:11434/v1"
+    assert strong.kwargs["temperature"] == 0.2
+    assert strong.kwargs["max_tokens"] == 4096
+    assert strong.kwargs["reasoning_effort"] == "high"
+
+    triager_selection = select_backend(triager)
+    assert triager_selection.resolution is not None
+    assert triager_selection.resolution.provider == "openrouter"
+    assert triager_selection.resolution.model == "deepseek/deepseek-v4.1-flash"
+    assert triager_selection.clients["api_key"] == "sk-or-test"
+    assert triager.kwargs["temperature"] == 0.0
+    assert triager.kwargs["max_tokens"] == 1024
+    assert triager.kwargs["reasoning_effort"] == "minimal"
+
+    default_selection = select_backend(default)
+    assert default_selection.resolution is not None
+    assert default_selection.resolution.provider == "openrouter"
+    assert default_selection.resolution.model == "anthropic/claude-sonnet-5.6"
+
+
+def test_role_provider_and_options_default_to_existing_llm_configuration() -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        openrouter_model="anthropic/claude-sonnet-5.6",
+        llm_temperature=0.4,
+        llm_max_tokens=2048,
+        llm_reasoning_effort="medium",
+        llm_triager_model="google/gemini-3.8-flash",
+    )
+
+    triager = build_role_lm("triager", settings)
+
+    selection = select_backend(triager)
+    assert selection.resolution is not None
+    assert selection.resolution.provider == "openrouter"
+    assert selection.resolution.model == "google/gemini-3.8-flash"
+    assert triager.kwargs["temperature"] == 0.4
+    assert triager.kwargs["max_tokens"] == 2048
+    assert triager.kwargs["reasoning_effort"] == "medium"
+
+
+def test_role_model_strips_provider_prefix() -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        llm_strong_model="openrouter/google/gemini-3.8-flash",
+    )
+
+    strong = build_role_lm("strong", settings)
+
+    selection = select_backend(strong)
+    assert selection.resolution is not None
+    assert selection.resolution.model == "google/gemini-3.8-flash"
+
+
+def test_missing_role_model_raises_readable_error_without_affecting_default_lm() -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        openrouter_model="anthropic/claude-sonnet-5.6",
+    )
+
+    with pytest.raises(LLMConfigError) as strong_exc:
+        build_role_lm("strong", settings)
+    with pytest.raises(LLMConfigError) as triager_exc:
+        build_role_lm("triager", settings)
+    assert str(strong_exc.value) == "Strong LLM role: LLM_STRONG_MODEL is not set. Set it to the model id for the selected provider."
+    assert str(triager_exc.value) == "Triager LLM role: LLM_TRIAGER_MODEL is not set. Set it to the model id for the selected provider."
+    assert build_lm(settings) is not None
+
+
+def test_invalid_role_provider_raises_readable_error_without_affecting_default_lm() -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        openrouter_model="anthropic/claude-sonnet-5.6",
+        llm_triager_provider="not-a-provider",
+        llm_triager_model="deepseek/deepseek-v4.1-flash",
+    )
+
+    with pytest.raises(LLMConfigError) as exc_info:
+        build_role_lm("triager", settings)
+    assert str(exc_info.value) == "Triager LLM role: unsupported provider 'not-a-provider'. Set LLM_TRIAGER_PROVIDER to one of: openrouter, lmstudio, ollama."
+    assert build_lm(settings) is not None
+
+
+def test_invalid_role_reasoning_effort_raises_readable_error_without_affecting_default_lm() -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        openrouter_model="anthropic/claude-sonnet-5.6",
+        llm_strong_model="anthropic/claude-opus-3.5",
+        llm_strong_reasoning_effort="turbo",
+    )
+
+    with pytest.raises(LLMConfigError) as exc_info:
+        build_role_lm("strong", settings)
+    assert str(exc_info.value) == (
+        "Strong LLM role: unsupported reasoning effort 'turbo'. Set LLM_STRONG_REASONING_EFFORT to one of: none, minimal, low, medium, high, xhigh, max."
+    )
+    assert build_lm(settings) is not None
+
+
+def test_malformed_role_numeric_options_raise_readable_errors_without_affecting_default_lm() -> None:
+    temperature_settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        openrouter_model="anthropic/claude-sonnet-5.6",
+        llm_triager_model="deepseek/deepseek-v4.1-flash",
+        llm_triager_temperature="hot",
+    )
+    max_tokens_settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        openrouter_model="anthropic/claude-sonnet-5.6",
+        llm_strong_model="anthropic/claude-opus-3.5",
+        llm_strong_max_tokens="lots",
+    )
+
+    with pytest.raises(LLMConfigError) as temperature_exc:
+        build_role_lm("triager", temperature_settings)
+    with pytest.raises(LLMConfigError) as max_tokens_exc:
+        build_role_lm("strong", max_tokens_settings)
+    assert str(temperature_exc.value) == "Triager LLM role: LLM_TRIAGER_TEMPERATURE must be a number."
+    assert str(max_tokens_exc.value) == "Strong LLM role: LLM_STRONG_MAX_TOKENS must be a whole number."
+    assert build_lm(temperature_settings) is not None
+    assert build_lm(max_tokens_settings) is not None
+
+
+def test_role_max_tokens_accepts_one() -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        llm_triager_model="google/gemini-3.8-flash",
+        llm_triager_max_tokens=1,
+    )
+
+    triager = build_role_lm("triager", settings)
+
+    assert triager.kwargs["max_tokens"] == 1
+
+
+@pytest.mark.parametrize(
+    ("role", "field", "value", "expected_message"),
+    [
+        ("strong", "llm_strong_temperature", -0.1, "Strong LLM role: LLM_STRONG_TEMPERATURE must be 0 or greater."),
+        ("triager", "llm_triager_max_tokens", 0, "Triager LLM role: LLM_TRIAGER_MAX_TOKENS must be greater than 0."),
+        ("strong", "llm_strong_max_tokens", -5, "Strong LLM role: LLM_STRONG_MAX_TOKENS must be greater than 0."),
+    ],
+)
+def test_out_of_range_role_options_raise_readable_errors(role: LLMRole, field: str, value: object, expected_message: str) -> None:
+    model_field = "llm_strong_model" if role == "strong" else "llm_triager_model"
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        **{model_field: "google/gemini-3.8-flash", field: value},
+    )
+
+    with pytest.raises(LLMConfigError) as exc_info:
+        build_role_lm(role, settings)
+
+    assert str(exc_info.value) == expected_message
+
+
+@pytest.mark.parametrize(
+    ("role", "field", "value", "expected_message"),
+    [
+        ("strong", "llm_strong_temperature", "nan", "Strong LLM role: LLM_STRONG_TEMPERATURE must be a finite number."),
+        ("triager", "llm_triager_temperature", "inf", "Triager LLM role: LLM_TRIAGER_TEMPERATURE must be a finite number."),
+        ("strong", "llm_strong_temperature", "-inf", "Strong LLM role: LLM_STRONG_TEMPERATURE must be a finite number."),
+        ("triager", "llm_triager_temperature", float("nan"), "Triager LLM role: LLM_TRIAGER_TEMPERATURE must be a finite number."),
+    ],
+)
+def test_non_finite_role_temperatures_raise_readable_errors(role: LLMRole, field: str, value: object, expected_message: str) -> None:
+    model_field = "llm_strong_model" if role == "strong" else "llm_triager_model"
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        **{model_field: "google/gemini-3.8-flash", field: value},
+    )
+
+    with pytest.raises(LLMConfigError) as exc_info:
+        build_role_lm(role, settings)
+
+    assert str(exc_info.value) == expected_message
+
+
+def test_role_missing_provider_credentials_uses_readable_role_error() -> None:
+    settings = _settings(
+        llm_provider="ollama",
+        ollama_model="qwen3:8b",
+        llm_triager_provider="openrouter",
+        llm_triager_model="deepseek/deepseek-v4.1-flash",
+        openrouter_api_key=None,
+    )
+
+    with pytest.raises(LLMConfigError) as exc_info:
+        build_role_lm("triager", settings)
+
+    assert str(exc_info.value) == (
+        "Triager LLM role: openrouter is selected but OPENROUTER_API_KEY is not set. Add your key from https://openrouter.ai/keys to .env."
+    )
+    assert build_lm(settings) is not None
+
+
+def test_describe_role_llm_reports_resolved_config_without_secrets() -> None:
+    settings = _settings(
+        llm_provider="ollama",
+        ollama_model="qwen3:8b",
+        openrouter_api_key="sk-or-super-secret",
+        llm_triager_provider="openrouter",
+        llm_triager_model="deepseek/deepseek-v4.1-flash",
+        llm_triager_reasoning_effort="minimal",
+    )
+
+    description = describe_llm(settings, role="triager")
+
+    assert description == "openrouter model=deepseek/deepseek-v4.1-flash reasoning=minimal api_key=set"
+    assert "sk-or-super-secret" not in description
+
+
+def test_describe_role_llm_reports_missing_api_key() -> None:
+    settings = _settings(
+        llm_provider="ollama",
+        ollama_model="qwen3:8b",
+        llm_strong_provider="openrouter",
+        llm_strong_model="google/gemini-3.8-flash",
+        openrouter_api_key=None,
+    )
+
+    assert describe_llm(settings, role="strong") == "openrouter model=google/gemini-3.8-flash api_key=missing"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        (
+            {"llm_provider": "openrouter", "openrouter_api_key": "sk-or-test", "openrouter_model": "google/gemini-3.8-flash", "llm_reasoning_effort": "max"},
+            "openrouter model=google/gemini-3.8-flash reasoning=max api_key=set",
+        ),
+        (
+            {"llm_provider": "openrouter", "openrouter_api_key": None},
+            "openrouter model=anthropic/claude-sonnet-5.6 api_key=missing",
+        ),
+        (
+            {"llm_provider": "ollama", "ollama_model": "qwen3:8b"},
+            "ollama model=qwen3:8b base_url=http://localhost:11434/v1",
+        ),
+        (
+            {"llm_provider": "ollama"},
+            "ollama model=<unset> base_url=http://localhost:11434/v1",
+        ),
+        (
+            {"llm_provider": "lmstudio", "lmstudio_model": "qwen/qwen3-8b"},
+            "lmstudio model=qwen/qwen3-8b base_url=http://localhost:1234/v1",
+        ),
+        (
+            {"llm_provider": "lmstudio"},
+            "lmstudio model=<unset> base_url=http://localhost:1234/v1",
+        ),
+    ],
+)
+def test_describe_llm_reports_each_provider_configuration(overrides: dict[str, object], expected: str) -> None:
+    assert describe_llm(_settings(**overrides)) == expected
 
 
 def test_describe_llm_includes_configured_reasoning_effort() -> None:
