@@ -19,7 +19,7 @@ env:
   JUDGE_RULES_FILE: judge_rules.yaml
   LLM_PROVIDER: openrouter
   OPENROUTER_API_KEY: sbx-cs-openrouter-api-token
-  OPENROUTER_MODEL: anthropic/claude-sonnet-5.6
+  OPENROUTER_MODEL: deepseek/deepseek-v4.1-flash-1214
   LLM_TEMPERATURE: '0.0'
   LLM_MAX_TOKENS: '8192'
   LLM_REASONING_EFFORT: medium
