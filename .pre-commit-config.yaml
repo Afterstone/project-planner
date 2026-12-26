@@ -68,7 +68,7 @@ repos:
         types: [file]
       - id: pinact
         name: pinact
-        entry: pinact run -c .github/config/pinact.yaml
+        entry: mise exec --locked -- pinact run -c .github/config/pinact.yaml
         language: system
         files: ^\.github/(workflows|actions)/.*\.ya?ml$
       - id: zizmor
