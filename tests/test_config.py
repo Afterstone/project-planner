@@ -13,6 +13,7 @@ from project_planner.config import Settings
 def test_defaults() -> None:
     settings = Settings(_env_file=None)
 
+    assert settings.environment == "production"
     assert settings.github_project_token is None
     assert settings.github_project_owner == "Afterstone"
     assert settings.github_project_number == 11
@@ -103,6 +104,32 @@ def test_reads_reasoning_effort_from_environment(monkeypatch: pytest.MonkeyPatch
     settings = Settings(_env_file=None)
 
     assert settings.llm_reasoning_effort == "high"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("production", "production"),
+        ("prod", "production"),
+        ("development", "development"),
+        ("dev", "development"),
+    ],
+)
+def test_reads_environment_from_environment_variable(
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+    expected: str,
+) -> None:
+    monkeypatch.setenv("ENVIRONMENT", value)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.environment == expected
+
+
+def test_unknown_environment_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, environment="staging")
 
 
 def test_unknown_provider_is_rejected() -> None:

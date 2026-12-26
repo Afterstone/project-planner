@@ -6,11 +6,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LLMProvider = Literal["openrouter", "lmstudio", "ollama"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+AppEnvironment = Literal["development", "production"]
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = PROJECT_ROOT / ".env"
@@ -31,6 +32,10 @@ class Settings(BaseSettings):
         extra="ignore",
         case_sensitive=False,
     )
+
+    # Runtime mode: "development" enables local conveniences such as hot reload;
+    # "production" disables them. Default to production so dev-only features are opt-in.
+    environment: AppEnvironment = "production"
 
     # GitHub Projects (v2) — classic PAT with the "project" scope
     github_project_token: SecretStr | None = None
@@ -62,6 +67,21 @@ class Settings(BaseSettings):
     # Ollama (local OpenAI-compatible server)
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str | None = None
+
+    @field_validator("environment", mode="before")
+    @classmethod
+    def _normalize_environment(cls, value: object) -> object:
+        if isinstance(value, str):
+            aliases = {
+                "dev": "development",
+                "development": "development",
+                "prod": "production",
+                "production": "production",
+            }
+            normalized = aliases.get(value.strip().lower())
+            if normalized is not None:
+                return normalized
+        return value
 
 
 @lru_cache(maxsize=1)

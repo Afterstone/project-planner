@@ -245,14 +245,37 @@ def rules(ctx: click.Context) -> None:
 @cli.command()
 @click.option("--host", default="127.0.0.1", show_default=True, help="Interface to bind.")
 @click.option("--port", default=8000, type=click.IntRange(1, 65535), show_default=True, help="Port to listen on.")
-def serve(host: str, port: int) -> None:
+@click.option(
+    "--dev/--production",
+    "dev",
+    default=None,
+    help="Run in development mode (hot reload) or production mode. Defaults to ENVIRONMENT (production unless set to development).",
+)
+@click.option(
+    "--reload/--no-reload",
+    "reload_override",
+    default=None,
+    help="Override hot reloading explicitly.",
+)
+def serve(host: str, port: int, *, dev: bool | None, reload_override: bool | None) -> None:
     """Serve the browser frontend locally."""
     import uvicorn  # noqa: PLC0415
 
     from project_planner.web import create_app  # noqa: PLC0415
 
+    settings = get_settings()
+    if dev is not None:
+        reload = dev
+    else:
+        reload = settings.environment == "development"
+    if reload_override is not None:
+        reload = reload_override
+
     click.echo(f"project-planner web UI: http://{host}:{port}")
-    uvicorn.run(create_app(get_settings()), host=host, port=port)
+    if reload:
+        uvicorn.run("project_planner.web:create_app", factory=True, host=host, port=port, reload=True)
+    else:
+        uvicorn.run(create_app(settings), host=host, port=port)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
