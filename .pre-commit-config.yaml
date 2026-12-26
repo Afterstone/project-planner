@@ -32,6 +32,12 @@ repos:
         entry: uv run --frozen yamllint -c .github/config/yamllint.yaml
         language: system
         types: [yaml]
+      - id: shellcheck
+        name: shellcheck
+        entry: uv run --frozen shellcheck
+        language: system
+        types: [shell]
+        exclude: ^\.agents/
       - id: ty
         name: ty
         entry: uv run --frozen ty check
