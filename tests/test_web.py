@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import threading
 from collections.abc import Callable, Iterator
@@ -370,6 +371,28 @@ def test_board_maps_backend_errors(error: Exception, status: int, code: str, hin
 
     assert response.status_code == status
     assert response.json() == {"error": {"code": code, "message": str(error), "hint": hint}}
+
+
+def test_unexpected_backend_error_is_logged_with_exception_info(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.ERROR, logger="project_planner.web.app")
+
+    response = _client(_FakeService(error=RuntimeError("provider down"))).get("/api/board")
+
+    assert response.status_code == 502
+    records = [record for record in caplog.records if record.name == "project_planner.web.app"]
+    assert len(records) == 1
+    assert records[0].getMessage() == "Unexpected backend error in the web API"
+    assert records[0].exc_info is not None
+    assert records[0].exc_info[0] is RuntimeError
+
+
+def test_expected_backend_error_is_not_logged_as_unexpected(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.ERROR, logger="project_planner.web.app")
+
+    response = _client(_FakeService(error=GitHubAuthError("GITHUB_PROJECT_TOKEN is not set."))).get("/api/board")
+
+    assert response.status_code == 503
+    assert [record for record in caplog.records if record.name == "project_planner.web.app"] == []
 
 
 def test_unknown_api_route_uses_json_error_shape() -> None:

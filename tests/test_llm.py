@@ -166,10 +166,19 @@ def test_configure_dspy_installs_global_lm() -> None:
         llm_provider="lmstudio",
         lmstudio_model="qwen/qwen3-8b",
     )
+    previous_lm = dspy.settings.lm
+    try:
+        lm = configure_dspy(settings)
 
-    lm = configure_dspy(settings)
-
-    assert dspy.settings.lm is lm
+        assert isinstance(lm, dspy.LM)
+        assert dspy.settings.lm is lm
+        selection = select_backend(lm)
+        assert selection.native is True
+        assert selection.resolution is not None
+        assert selection.resolution.provider == "openai-chat"
+        assert selection.resolution.model == "qwen/qwen3-8b"
+    finally:
+        dspy.configure(lm=previous_lm)
 
 
 def test_describe_llm_never_exposes_secrets() -> None:

@@ -9,7 +9,7 @@ from typing import Any
 import dspy
 import pytest
 
-from project_planner.judge_rules import JudgeRule, JudgeRuleSet, render_instructions
+from project_planner.judge_rules import DEFAULT_RULE_SET, JudgeRule, JudgeRuleSet, render_instructions
 from project_planner.llm_response import LLMResponseError
 from project_planner.refinement import (
     ConversationMessage,
@@ -158,6 +158,21 @@ def test_refiner_normalizes_mapping_prediction() -> None:
     assert result.status.suggested_description == "Updated description."
 
 
+def test_refiner_parses_open_questions_across_blank_lines_and_sentinels() -> None:
+    prediction = dspy.Prediction(
+        reply="A few questions remain.",
+        score=3,
+        is_ready=False,
+        open_questions="What is the goal?\n\nNone\n\n- Who owns the follow-up?\n\n  * N/A\n\n* When is it due?  \n",
+        suggested_description="",
+    )
+    refiner = ItemRefiner(predictor=_FakePredictor(prediction))
+
+    result = _refine_bounded(refiner, title="Item", description="Body", messages=_messages())
+
+    assert result.status.open_questions == ("What is the goal?", "Who owns the follow-up?", "When is it due?")
+
+
 @pytest.mark.parametrize(("raw_score", "expected"), [(0, 1), (-2, 1), (8, 8), (12, 10), ("4", 4), (2, 2)])
 def test_refiner_clamps_score(raw_score: object, expected: int) -> None:
     prediction = SimpleNamespace(
@@ -210,6 +225,25 @@ def test_refiner_validates_conversation(messages: list[ConversationMessage], mat
 def test_format_conversation_labels_roles() -> None:
     assert format_conversation(_messages()) == ("Assistant: What is the goal?\n\nReviewer: Users should be able to reset their password.")
     assert "no conversation yet" in format_conversation([])
+
+
+def test_refiner_defaults_to_default_rule_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[Any] = []
+
+    class _FakePredict:
+        def __init__(self, signature: dspy.Signature) -> None:
+            captured.append(signature)
+
+    monkeypatch.setattr(dspy, "Predict", _FakePredict)
+
+    refiner = ItemRefiner()
+
+    assert refiner.rules == DEFAULT_RULE_SET
+    assert len(captured) == 1
+    instructions = captured[0].instructions
+    assert render_instructions(DEFAULT_RULE_SET) in instructions
+    for rule in DEFAULT_RULE_SET.enabled_rules:
+        assert f"{rule.title}: {rule.instruction}" in instructions
 
 
 def test_refiner_builds_default_predictor_from_rendered_rules(monkeypatch: pytest.MonkeyPatch) -> None:
