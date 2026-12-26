@@ -22,13 +22,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from project_planner.assembly import ReviewAssembly
 from project_planner.config import Settings, get_settings
-from project_planner.github import GitHubError, ProjectInfo, ProjectItem, project_client_from_settings
+from project_planner.github import GitHubError, ProjectInfo, ProjectItem
 from project_planner.judge_rules import JudgeRulesError
 from project_planner.llm import LLMConfigError, describe_llm
 from project_planner.llm_response import LLMResponseError
 from project_planner.refinement import ConversationMessage, RefinementError
-from project_planner.reviewers import LLMReviewers
 from project_planner.service import BacklogService, ItemReview, ReviewReport
 from project_planner.web.serialization import (
     error_payload,
@@ -95,21 +95,6 @@ class RefineItemRequest(ReviewItemRequest):
 
     def to_messages(self) -> list[ConversationMessage]:
         return [ConversationMessage(role=message.role, content=message.content) for message in self.messages]
-
-
-def _default_service_factory(settings: Settings) -> ServiceFactory:
-    reviewers = LLMReviewers(settings)
-
-    def build() -> BacklogService:
-        return BacklogService(
-            project_client_from_settings(settings),
-            reviewers.quality_judge,
-            owner=settings.github_project_owner,
-            number=settings.github_project_number,
-            refiner=reviewers.item_refiner,
-        )
-
-    return build
 
 
 def _is_set(secret: SecretStr | None) -> bool:
@@ -249,7 +234,7 @@ def create_app(settings: Settings | None = None, *, service_factory: ServiceFact
     service factory through the keyword argument.
     """
     resolved_settings = settings or get_settings()
-    factory: ServiceFactory = service_factory or _default_service_factory(resolved_settings)
+    factory: ServiceFactory = service_factory or ReviewAssembly(resolved_settings, eager=False).service
 
     app = FastAPI(
         title="project-planner",

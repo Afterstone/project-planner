@@ -254,6 +254,38 @@ def _report(*items: ItemReview) -> ReviewReport:
     return ReviewReport(project=_project(), columns=("Backlog", "Ready"), items=items)
 
 
+class _FakeAssembly:
+    def __init__(self, service: _FakeService) -> None:
+        self._service = service
+
+    def service(self) -> _FakeService:
+        return self._service
+
+
+def _patch_assembly(monkeypatch: pytest.MonkeyPatch, service: _FakeService) -> None:
+    monkeypatch.setattr(cli, "ReviewAssembly", lambda settings, *, eager: _FakeAssembly(service))
+
+
+def test_review_builds_the_assembly_eagerly(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _settings()
+    calls: list[tuple[Settings, bool]] = []
+
+    class _RecordingAssembly:
+        def __init__(self, settings_arg: Settings, *, eager: bool) -> None:
+            calls.append((settings_arg, eager))
+
+        def service(self) -> _FakeService:
+            return _FakeService(report=_report())
+
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "ReviewAssembly", _RecordingAssembly)
+
+    result = _invoke(["review"])
+
+    assert result.exit_code == 0
+    assert calls == [(settings, True)]
+
+
 def test_review_prints_assessments_and_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings()
     needs_work = _review()
@@ -267,7 +299,7 @@ def test_review_prints_assessments_and_summary(monkeypatch: pytest.MonkeyPatch) 
         suggested="",
     )
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(report=_report(needs_work, draft)))
+    _patch_assembly(monkeypatch, _FakeService(report=_report(needs_work, draft)))
 
     result = _invoke(["review"])
 
@@ -288,7 +320,7 @@ def test_review_handles_item_without_status(monkeypatch: pytest.MonkeyPatch) -> 
     settings = _settings()
     review = _review(title="Untitled", status=None, number=None, suggested="")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(report=_report(review)))
+    _patch_assembly(monkeypatch, _FakeService(report=_report(review)))
 
     result = _invoke(["review"])
 
@@ -299,7 +331,7 @@ def test_review_handles_item_without_status(monkeypatch: pytest.MonkeyPatch) -> 
 def test_review_reports_no_items(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings()
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(report=_report()))
+    _patch_assembly(monkeypatch, _FakeService(report=_report()))
 
     result = _invoke(["review"])
 
@@ -323,11 +355,11 @@ def test_review_reports_missing_configuration(
 ) -> None:
     settings = _settings()
 
-    def _raise(settings: Settings) -> _FakeService:
+    def _raise(settings: Settings, *, eager: bool) -> _FakeService:
         raise error
 
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "service_from_settings", _raise)
+    monkeypatch.setattr(cli, "ReviewAssembly", _raise)
 
     result = _invoke(["review"])
 
@@ -339,7 +371,7 @@ def test_review_reports_project_access_denied(monkeypatch: pytest.MonkeyPatch) -
     settings = _settings()
     error = GitHubAccessError("Resource not accessible by personal access token")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(error=error))
+    _patch_assembly(monkeypatch, _FakeService(error=error))
 
     result = _invoke(["review"])
 
@@ -351,7 +383,7 @@ def test_review_reports_project_access_denied(monkeypatch: pytest.MonkeyPatch) -
 def test_review_reports_llm_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings()
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
-    monkeypatch.setattr(cli, "service_from_settings", lambda settings: _FakeService(error=RuntimeError("boom")))
+    _patch_assembly(monkeypatch, _FakeService(error=RuntimeError("boom")))
 
     result = _invoke(["review"])
 

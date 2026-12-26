@@ -8,6 +8,7 @@ from collections.abc import Sequence
 import click
 from pydantic import SecretStr
 
+from project_planner.assembly import ReviewAssembly
 from project_planner.config import Settings, get_settings
 from project_planner.github import (
     PROJECT_ACCESS_HINT,
@@ -20,7 +21,7 @@ from project_planner.github import (
 )
 from project_planner.judge_rules import JudgeRulesError, load_rule_set, resolve_rules_path
 from project_planner.llm import LLMConfigError, build_lm, describe_llm
-from project_planner.service import ItemReview, service_from_settings
+from project_planner.service import ItemReview
 
 
 def _is_set(secret: SecretStr | None) -> bool:
@@ -144,7 +145,7 @@ def _report_review_error(exc: Exception) -> int:
 
 def _cmd_review(settings: Settings) -> int:
     try:
-        service = service_from_settings(settings)
+        service = ReviewAssembly(settings, eager=True).service()
     except (GitHubAuthError, JudgeRulesError, LLMConfigError) as exc:
         if isinstance(exc, GitHubAuthError):
             label = "GitHub project"
