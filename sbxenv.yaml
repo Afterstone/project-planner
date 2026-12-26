@@ -23,6 +23,10 @@ env:
   LLM_TEMPERATURE: '0.0'
   LLM_MAX_TOKENS: '8192'
   LLM_REASONING_EFFORT: medium
+
+  # Sanbox specific
+  GIT_PAGER: less
+  PAGER: less
 lifecycle:
   initialize:
     - name: Load secrets
