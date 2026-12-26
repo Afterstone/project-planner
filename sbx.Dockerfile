@@ -1,6 +1,6 @@
 FROM docker.io/sbx/opencode:2.6.7
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /uvx /usr/local/bin/
 
 USER agent
 RUN uv python install 3.14
