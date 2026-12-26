@@ -41,6 +41,7 @@ ports:
     host: 8000
 kits:
   - docker.io/sbx/playwright:1.61.1
+  - docker.io/sbx/mise-kit:20261209-cf767e4026c54cc2f41e7d7d0e588f67cfff991a
 sandboxOptions:
   template: my-opencode-tools:v2
   pullPolicy: never

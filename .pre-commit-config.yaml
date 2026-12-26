@@ -13,14 +13,18 @@ repos:
       - id: check-toml
       - id: check-json
       - id: detect-private-key
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.8
-    hooks:
-      - id: ruff-check
-        args: [--fix]
-      - id: ruff-format
   - repo: local
     hooks:
+      - id: ruff-check
+        name: ruff-check
+        entry: uv run --frozen ruff check --fix
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff-format
+        entry: uv run --frozen ruff format
+        language: system
+        types: [python]
       - id: yamlfix
         name: yamlfix
         entry: uv run --frozen yamlfix -c .github/config/yamlfix.toml
@@ -68,7 +72,7 @@ repos:
         types: [file]
       - id: pinact
         name: pinact
-        entry: pinact run -c .github/config/pinact.yaml
+        entry: mise exec --locked -- pinact run -c .github/config/pinact.yaml
         language: system
         files: ^\.github/(workflows|actions)/.*\.ya?ml$
       - id: zizmor

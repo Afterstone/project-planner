@@ -4,21 +4,36 @@ DSPy-backed LLM suite for judging the quality of GitHub Projects (v2) backlog it
 
 ## Setup
 
-Requirements: Python 3.13+ and [uv](https://docs.astral.sh/uv/).
+Requirements: Python 3.13+, [uv](https://docs.astral.sh/uv/), and [mise](https://mise.jdx.dev/).
 
 ```bash
 uv sync
-cp .env.example .env   # then fill in the secrets in .env
+mise install --locked   # install tools pinned in mise.toml
+cp .env.example .env    # then fill in the secrets in .env
 ```
 
 The `.env` file is optional: plain environment variables work too. If you use the
 [sandbox](#sandbox), keep real keys out of `.env`, because the sandbox can read it.
 
+### Tool versions
+
+Tools that are not Python dependencies are pinned in `mise.toml` and locked in `mise.lock`.
+Currently this is `pinact`, which the pre-commit hook and the `Security / pinact` workflow use.
+
+```bash
+mise install --locked          # install the pinned tools
+mise exec --locked -- pinact --version
+mise lock                      # refresh mise.lock after changing mise.toml
+```
+
+CI installs the same tools through `.github/actions/setup-mise`.
+
 ### Git hooks
 
 Git hooks are managed by [prek](https://github.com/j178/prek) and configured in `.pre-commit-config.yaml`.
 Install them once after cloning; pre-commit runs lint, format, type, security, and workflow checks.
-Tests run in CI/CD.
+Tests run in CI/CD. Hooks that need a tool from `mise.toml` run it through `mise exec --locked`,
+so run `mise install --locked` first (mise also installs a missing tool on first use).
 
 ```bash
 uv run prek install
@@ -30,7 +45,8 @@ uv run prek run --all-files   # run every hook manually
 [OpenCode](https://opencode.ai) can run in a Docker sandbox defined by `sbxenv.yaml` and
 `sbx.Dockerfile`. The sandbox uses [clone mode](https://docs.docker.com/sandboxes-cli/workflows/git/#clone-mode):
 the agent works in a private Git clone inside the sandbox, while this repo is mounted read-only at
-`/run/sandbox/source`.
+`/run/sandbox/source`. The sandbox includes [mise](https://mise.jdx.dev/) through the `mise-kit`
+kit, so the tools pinned in `mise.toml` are available inside it too.
 
 ### Host setup
 

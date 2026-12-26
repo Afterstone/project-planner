@@ -1,0 +1,9 @@
+name: Set up mise
+description: Install mise and the tools pinned in mise.toml.
+runs:
+  using: composite
+  steps:
+    - name: Install mise
+      uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01  # v5.6.2
+      with:
+        cache: true
