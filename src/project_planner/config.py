@@ -110,13 +110,15 @@ class Settings(BaseSettings):
                 max_tokens=self.llm_strong_max_tokens,
                 reasoning_effort=self.llm_strong_reasoning_effort,
             )
-        return RoleLLMSettings(
-            provider=self.llm_triager_provider,
-            model=self.llm_triager_model,
-            temperature=self.llm_triager_temperature,
-            max_tokens=self.llm_triager_max_tokens,
-            reasoning_effort=self.llm_triager_reasoning_effort,
-        )
+        if role == "triager":
+            return RoleLLMSettings(
+                provider=self.llm_triager_provider,
+                model=self.llm_triager_model,
+                temperature=self.llm_triager_temperature,
+                max_tokens=self.llm_triager_max_tokens,
+                reasoning_effort=self.llm_triager_reasoning_effort,
+            )
+        raise ValueError(f"Unknown LLM role: {role!r}")
 
     @field_validator("llm_strong_temperature", "llm_triager_temperature", mode="before")
     @classmethod

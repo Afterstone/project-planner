@@ -418,6 +418,29 @@ def test_out_of_range_role_options_raise_readable_errors(role: LLMRole, field: s
     assert str(exc_info.value) == expected_message
 
 
+@pytest.mark.parametrize(
+    ("role", "field", "value", "expected_message"),
+    [
+        ("strong", "llm_strong_temperature", "nan", "Strong LLM role: LLM_STRONG_TEMPERATURE must be a finite number."),
+        ("triager", "llm_triager_temperature", "inf", "Triager LLM role: LLM_TRIAGER_TEMPERATURE must be a finite number."),
+        ("strong", "llm_strong_temperature", "-inf", "Strong LLM role: LLM_STRONG_TEMPERATURE must be a finite number."),
+        ("triager", "llm_triager_temperature", float("nan"), "Triager LLM role: LLM_TRIAGER_TEMPERATURE must be a finite number."),
+    ],
+)
+def test_non_finite_role_temperatures_raise_readable_errors(role: LLMRole, field: str, value: object, expected_message: str) -> None:
+    model_field = "llm_strong_model" if role == "strong" else "llm_triager_model"
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        **{model_field: "google/gemini-3.8-flash", field: value},
+    )
+
+    with pytest.raises(LLMConfigError) as exc_info:
+        build_role_lm(role, settings)
+
+    assert str(exc_info.value) == expected_message
+
+
 def test_role_missing_provider_credentials_uses_readable_role_error() -> None:
     settings = _settings(
         llm_provider="ollama",

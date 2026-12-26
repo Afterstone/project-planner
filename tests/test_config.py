@@ -217,6 +217,13 @@ def test_invalid_role_specific_configuration_does_not_break_loading_other_settin
     assert settings.llm_triager_temperature == "hot"
 
 
+def test_role_llm_rejects_unknown_role() -> None:
+    settings = Settings(_env_file=None)
+
+    with pytest.raises(ValueError, match="Unknown LLM role"):
+        settings.role_llm("unknown")  # type: ignore[arg-type]
+
+
 def test_secrets_are_not_in_repr() -> None:
     settings = Settings(
         _env_file=None,

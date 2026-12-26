@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TypedDict, get_args
 
@@ -189,6 +190,8 @@ def _parse_role_temperature(value: float | str | None, *, label: str, env_var: s
             raise LLMConfigError(f"{label}: {env_var} must be a number.") from exc
     else:
         parsed = float(value)
+    if not math.isfinite(parsed):
+        raise LLMConfigError(f"{label}: {env_var} must be a finite number.")
     if parsed < 0:
         raise LLMConfigError(f"{label}: {env_var} must be 0 or greater.")
     return parsed
