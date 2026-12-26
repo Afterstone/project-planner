@@ -200,17 +200,21 @@ def test_blank_role_specific_llm_values_are_ignored(tmp_path: Path) -> None:
     assert settings.llm_triager_reasoning_effort is None
 
 
-def test_invalid_role_specific_provider_does_not_break_loading_other_settings() -> None:
+def test_invalid_role_specific_configuration_does_not_break_loading_other_settings() -> None:
     settings = Settings(
         _env_file=None,
         llm_provider="openrouter",
         openrouter_api_key="sk-or-test",
+        llm_strong_max_tokens="lots",
         llm_triager_provider="not-a-provider",
         llm_triager_model="some-model",
+        llm_triager_temperature="hot",
     )
 
     assert settings.llm_provider == "openrouter"
+    assert settings.llm_strong_max_tokens == "lots"
     assert settings.llm_triager_provider == "not-a-provider"
+    assert settings.llm_triager_temperature == "hot"
 
 
 def test_secrets_are_not_in_repr() -> None:

@@ -318,6 +318,30 @@ def test_invalid_role_reasoning_effort_raises_readable_error_without_affecting_d
     assert build_lm(settings) is not None
 
 
+def test_malformed_role_numeric_options_raise_readable_errors_without_affecting_default_lm() -> None:
+    temperature_settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        openrouter_model="anthropic/claude-sonnet-5.6",
+        llm_triager_model="deepseek/deepseek-v4.1-flash",
+        llm_triager_temperature="hot",
+    )
+    max_tokens_settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        openrouter_model="anthropic/claude-sonnet-5.6",
+        llm_strong_model="anthropic/claude-opus-3.5",
+        llm_strong_max_tokens="lots",
+    )
+
+    with pytest.raises(LLMConfigError, match="LLM_TRIAGER_TEMPERATURE"):
+        build_role_lm("triager", temperature_settings)
+    with pytest.raises(LLMConfigError, match="LLM_STRONG_MAX_TOKENS"):
+        build_role_lm("strong", max_tokens_settings)
+    assert build_lm(temperature_settings) is not None
+    assert build_lm(max_tokens_settings) is not None
+
+
 def test_role_missing_provider_credentials_uses_readable_role_error() -> None:
     settings = _settings(
         llm_provider="ollama",

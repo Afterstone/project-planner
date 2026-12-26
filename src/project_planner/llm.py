@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, TypedDict, cast
+from typing import TypedDict, get_args
 
 import dspy
 from pydantic import SecretStr
 
-from project_planner.config import LLMProvider, Settings, get_settings
+from project_planner.config import LLMProvider, LLMRole, ReasoningEffort, Settings, get_settings
 
 __all__ = ["LLMConfigError", "LLMRole", "build_lm", "build_role_lm", "configure_dspy", "describe_llm", "resolve_provider"]
-
-LLMRole = Literal["strong", "triager"]
 
 _ROLE_ENV_PREFIX: dict[LLMRole, str] = {
     "strong": "LLM_STRONG",
@@ -22,8 +20,8 @@ _ROLE_LABEL: dict[LLMRole, str] = {
     "strong": "Strong LLM role",
     "triager": "Triager LLM role",
 }
-_PROVIDERS: tuple[LLMProvider, ...] = ("openrouter", "lmstudio", "ollama")
-_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+_PROVIDERS: tuple[str, ...] = get_args(LLMProvider)
+_REASONING_EFFORTS: tuple[str, ...] = get_args(ReasoningEffort)
 
 
 class LLMConfigError(RuntimeError):
@@ -178,61 +176,90 @@ def build_lm(settings: Settings | None = None) -> dspy.LM:
     )
 
 
-@dataclass(frozen=True)
-class _RoleConfig:
-    provider: LLMProvider
-    model: str
-    model_env_var: str
-    temperature: float
-    max_tokens: int
-    reasoning_effort: str | None
+def _parse_role_temperature(value: float | str | None, *, label: str, env_var: str, default: float) -> float:
+    if value is None:
+        return default
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return default
+        try:
+            parsed = float(stripped)
+        except ValueError as exc:
+            raise LLMConfigError(f"{label}: {env_var} must be a number.") from exc
+    else:
+        parsed = float(value)
+    if parsed < 0:
+        raise LLMConfigError(f"{label}: {env_var} must be 0 or greater.")
+    return parsed
 
 
-def _resolve_role_config(settings: Settings, role: LLMRole) -> _RoleConfig:
+def _parse_role_max_tokens(value: int | str | None, *, label: str, env_var: str, default: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return default
+        try:
+            parsed = int(stripped)
+        except ValueError as exc:
+            raise LLMConfigError(f"{label}: {env_var} must be a whole number.") from exc
+    else:
+        parsed = value
+    if parsed <= 0:
+        raise LLMConfigError(f"{label}: {env_var} must be greater than 0.")
+    return parsed
+
+
+def _resolve_role_config(settings: Settings, role: LLMRole) -> _LMRequest:
     env_prefix = _ROLE_ENV_PREFIX[role]
     label = _ROLE_LABEL[role]
+    configured = settings.role_llm(role)
 
-    configured_provider = getattr(settings, f"llm_{role}_provider")
-    provider_value = configured_provider.strip() if isinstance(configured_provider, str) else ""
+    provider_value = configured.provider.strip() if isinstance(configured.provider, str) else ""
     provider = provider_value or settings.llm_provider
     if provider not in _PROVIDERS:
-        raise LLMConfigError(f"{label}: unsupported provider {provider!r}. Set {env_prefix}_PROVIDER to one of: openrouter, lmstudio, ollama.")
+        supported = ", ".join(_PROVIDERS)
+        raise LLMConfigError(f"{label}: unsupported provider {provider!r}. Set {env_prefix}_PROVIDER to one of: {supported}.")
 
-    configured_model = getattr(settings, f"llm_{role}_model")
-    model = configured_model.strip() if isinstance(configured_model, str) else ""
+    model = configured.model.strip() if isinstance(configured.model, str) else ""
     model_env_var = f"{env_prefix}_MODEL"
     if not model:
         raise LLMConfigError(f"{label}: {model_env_var} is not set. Set it to the model id for the selected provider.")
 
-    configured_temperature = getattr(settings, f"llm_{role}_temperature")
-    temperature = settings.llm_temperature if configured_temperature is None else configured_temperature
-    if temperature < 0:
-        raise LLMConfigError(f"{label}: {env_prefix}_TEMPERATURE must be 0 or greater.")
+    temperature = _parse_role_temperature(
+        configured.temperature,
+        label=label,
+        env_var=f"{env_prefix}_TEMPERATURE",
+        default=settings.llm_temperature,
+    )
+    max_tokens = _parse_role_max_tokens(
+        configured.max_tokens,
+        label=label,
+        env_var=f"{env_prefix}_MAX_TOKENS",
+        default=settings.llm_max_tokens,
+    )
 
-    configured_max_tokens = getattr(settings, f"llm_{role}_max_tokens")
-    max_tokens = settings.llm_max_tokens if configured_max_tokens is None else configured_max_tokens
-    if max_tokens <= 0:
-        raise LLMConfigError(f"{label}: {env_prefix}_MAX_TOKENS must be greater than 0.")
-
-    configured_reasoning = getattr(settings, f"llm_{role}_reasoning_effort")
-    reasoning_value = configured_reasoning.strip() if isinstance(configured_reasoning, str) else None
+    reasoning_value = configured.reasoning_effort.strip() if isinstance(configured.reasoning_effort, str) else None
     if reasoning_value:
         if reasoning_value not in _REASONING_EFFORTS:
+            supported_reasoning = ", ".join(_REASONING_EFFORTS)
             raise LLMConfigError(
-                f"{label}: unsupported reasoning effort {reasoning_value!r}. "
-                f"Set {env_prefix}_REASONING_EFFORT to one of: none, minimal, low, medium, high, xhigh, max."
+                f"{label}: unsupported reasoning effort {reasoning_value!r}. Set {env_prefix}_REASONING_EFFORT to one of: {supported_reasoning}."
             )
-        reasoning_effort = reasoning_value
+        reasoning_effort: str | None = reasoning_value
     else:
         reasoning_effort = settings.llm_reasoning_effort
 
-    return _RoleConfig(
-        provider=cast("LLMProvider", provider),
+    return _LMRequest(
+        provider=provider,
         model=model,
         model_env_var=model_env_var,
         temperature=temperature,
         max_tokens=max_tokens,
         reasoning_effort=reasoning_effort,
+        role_label=label,
     )
 
 
@@ -246,19 +273,7 @@ def build_role_lm(role: LLMRole, settings: Settings | None = None) -> dspy.LM:
     :class:`LLMConfigError` without affecting :func:`build_lm`.
     """
     settings = settings or get_settings()
-    config = _resolve_role_config(settings, role)
-    return _build_provider_lm(
-        settings,
-        _LMRequest(
-            provider=config.provider,
-            model=config.model,
-            model_env_var=config.model_env_var,
-            temperature=config.temperature,
-            max_tokens=config.max_tokens,
-            reasoning_effort=config.reasoning_effort,
-            role_label=_ROLE_LABEL[role],
-        ),
-    )
+    return _build_provider_lm(settings, _resolve_role_config(settings, role))
 
 
 def configure_dspy(settings: Settings | None = None) -> dspy.LM:
@@ -272,20 +287,16 @@ def describe_llm(settings: Settings | None = None, *, role: LLMRole | None = Non
     """Return a human-readable, secret-free summary of the selected LLM."""
     settings = settings or get_settings()
     if role is not None:
-        config = _resolve_role_config(settings, role)
-        provider = config.provider
-        model = config.model
-        reasoning_effort = config.reasoning_effort
+        request = _resolve_role_config(settings, role)
+        provider = request.provider
+        model = request.model
+        reasoning_effort = request.reasoning_effort
     else:
         provider = resolve_provider(settings)
         reasoning_effort = settings.llm_reasoning_effort
-        if provider == "openrouter":
-            model = settings.openrouter_model
-        elif provider == "ollama":
-            model = settings.ollama_model
-        elif provider == "lmstudio":
-            model = settings.lmstudio_model
-        else:
+        try:
+            model, _ = _default_model(settings, provider)
+        except LLMConfigError:
             model = None
 
     reasoning = f" reasoning={reasoning_effort}" if reasoning_effort is not None else ""

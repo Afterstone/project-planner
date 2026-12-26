@@ -64,6 +64,10 @@ _Avoid_: rubric (when version matters)
 The strong model's evaluation of a **Project Board Item** against a **Rubric Version**, producing a 1–10 score and feedback for each **Rubric** dimension and a **Format Adherence** diagnostic. It supplies the label for a **Training Example**.
 _Avoid_: triage, assessment (bare)
 
+**LLM Role**:
+A named model configuration used by the synthetic training vertical: the strong role for **Rubric** discovery, **Synthetic Project Board Item** generation, and **Grading**, and the **Triager** role for **Triage**. Existing review and refinement use the shared default LLM configuration instead.
+_Avoid_: model slot, agent
+
 **Triager**:
 A lightweight model that evaluates a **Project Board Item** against the **Rubric**, returning a score per **Rubric** dimension and textual feedback.
 _Avoid_: ranker, classifier, lightweight judge

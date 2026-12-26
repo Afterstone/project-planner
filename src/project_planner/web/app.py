@@ -13,7 +13,7 @@ import queue
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
@@ -53,7 +53,6 @@ __all__ = [
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 _LOGGER = logging.getLogger(__name__)
-_T = TypeVar("_T")
 ServiceFactory = Callable[[], BacklogService]
 _EventQueue = queue.Queue[tuple[str, dict[str, object]] | None]
 _reject_cross_origin = cross_origin_guard()
@@ -104,11 +103,6 @@ def _is_set(secret: SecretStr | None) -> bool:
     return bool(secret and secret.get_secret_value().strip())
 
 
-def _call(operation: Callable[[], _T]) -> _T:
-    """Run a backend call and translate failures into readable HTTP errors."""
-    return call_backend(operation, expected_errors=EXPECTED_BACKEND_ERRORS, logger=_LOGGER)
-
-
 def _validate_refine_messages(messages: Sequence[ConversationMessage]) -> None:
     if any(not message.content.strip() for message in messages):
         raise HTTPException(
@@ -132,7 +126,7 @@ def _register_refinement_route(app: FastAPI, factory: ServiceFactory) -> None:
             service = factory()
             return serialize_refinement(service.refine_item(payload.to_project_item(), messages))
 
-        return _call(run)
+        return call_backend(run, logger=_LOGGER)
 
 
 class _ClientDisconnected(Exception):
@@ -253,7 +247,7 @@ def create_app(settings: Settings | None = None, *, service_factory: ServiceFact
                 "items": [serialize_item(item) for item in items],
             }
 
-        return _call(load)
+        return call_backend(load, logger=_LOGGER)
 
     @app.post("/api/items/review", dependencies=[Depends(_reject_cross_origin)])
     def review_item(payload: ReviewItemRequest) -> dict[str, object]:
@@ -261,7 +255,7 @@ def create_app(settings: Settings | None = None, *, service_factory: ServiceFact
             service = factory()
             return serialize_review(service.review_item(payload.to_project_item()))
 
-        return _call(run)
+        return call_backend(run, logger=_LOGGER)
 
     _register_refinement_route(app, factory)
 

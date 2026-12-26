@@ -6,15 +6,30 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LLMProvider = Literal["openrouter", "lmstudio", "ollama"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+LLMRole = Literal["strong", "triager"]
 AppEnvironment = Literal["development", "production"]
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = PROJECT_ROOT / ".env"
+
+
+class RoleLLMSettings(BaseModel):
+    """Raw role-specific LLM overrides before role validation.
+
+    String unions keep malformed ``.env`` values from failing whole-app settings validation;
+    :func:`project_planner.llm.build_role_lm` validates them and raises ``LLMConfigError``.
+    """
+
+    provider: str | None = None
+    model: str | None = None
+    temperature: float | str | None = None
+    max_tokens: int | str | None = None
+    reasoning_effort: str | None = None
 
 
 class Settings(BaseSettings):
@@ -75,15 +90,59 @@ class Settings(BaseSettings):
     # never stops the existing review/refinement configuration from loading.
     llm_strong_provider: str | None = None
     llm_strong_model: str | None = None
-    llm_strong_temperature: float | None = None
-    llm_strong_max_tokens: int | None = None
+    llm_strong_temperature: float | str | None = None
+    llm_strong_max_tokens: int | str | None = None
     llm_strong_reasoning_effort: str | None = None
 
     llm_triager_provider: str | None = None
     llm_triager_model: str | None = None
-    llm_triager_temperature: float | None = None
-    llm_triager_max_tokens: int | None = None
+    llm_triager_temperature: float | str | None = None
+    llm_triager_max_tokens: int | str | None = None
     llm_triager_reasoning_effort: str | None = None
+
+    def role_llm(self, role: LLMRole) -> RoleLLMSettings:
+        """Return the raw LLM overrides configured for ``role``."""
+        if role == "strong":
+            return RoleLLMSettings(
+                provider=self.llm_strong_provider,
+                model=self.llm_strong_model,
+                temperature=self.llm_strong_temperature,
+                max_tokens=self.llm_strong_max_tokens,
+                reasoning_effort=self.llm_strong_reasoning_effort,
+            )
+        return RoleLLMSettings(
+            provider=self.llm_triager_provider,
+            model=self.llm_triager_model,
+            temperature=self.llm_triager_temperature,
+            max_tokens=self.llm_triager_max_tokens,
+            reasoning_effort=self.llm_triager_reasoning_effort,
+        )
+
+    @field_validator("llm_strong_temperature", "llm_triager_temperature", mode="before")
+    @classmethod
+    def _parse_role_temperature(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return None
+            try:
+                return float(stripped)
+            except ValueError:
+                return value
+        return value
+
+    @field_validator("llm_strong_max_tokens", "llm_triager_max_tokens", mode="before")
+    @classmethod
+    def _parse_role_max_tokens(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return None
+            try:
+                return int(stripped)
+            except ValueError:
+                return value
+        return value
 
     @field_validator("environment", mode="before")
     @classmethod

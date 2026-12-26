@@ -11,6 +11,7 @@ from project_planner.refinement import RefinementError, RefinementResult
 from project_planner.service import ItemReview, ReviewReport
 
 __all__ = [
+    "EXPECTED_BACKEND_ERRORS",
     "error_body",
     "error_payload",
     "serialize_assessment",
@@ -23,6 +24,13 @@ __all__ = [
 
 _HTTP_BAD_GATEWAY = 502
 _HTTP_SERVICE_UNAVAILABLE = 503
+EXPECTED_BACKEND_ERRORS: tuple[type[Exception], ...] = (
+    GitHubError,
+    JudgeRulesError,
+    LLMConfigError,
+    LLMResponseError,
+    RefinementError,
+)
 
 
 def serialize_field(field: ProjectField) -> dict[str, object]:

@@ -16,12 +16,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from project_planner.github import GitHubError
-from project_planner.judge_rules import JudgeRulesError
-from project_planner.llm import LLMConfigError
-from project_planner.llm_response import LLMResponseError
-from project_planner.refinement import RefinementError
-from project_planner.web.serialization import error_body, error_payload
+from project_planner.web.serialization import EXPECTED_BACKEND_ERRORS, error_body, error_payload
 
 __all__ = [
     "DEFAULT_CROSS_ORIGIN_MESSAGE",
@@ -37,13 +32,6 @@ __all__ = [
 _T = TypeVar("_T")
 _LOGGER = logging.getLogger(__name__)
 _SAME_ORIGIN_FETCH_SITES = frozenset({"same-origin", "none"})
-EXPECTED_BACKEND_ERRORS: tuple[type[Exception], ...] = (
-    GitHubError,
-    JudgeRulesError,
-    LLMConfigError,
-    LLMResponseError,
-    RefinementError,
-)
 DEFAULT_CROSS_ORIGIN_MESSAGE = "Review actions must be started from the project-planner page."
 
 
