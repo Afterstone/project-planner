@@ -22,6 +22,34 @@ uv run prek install
 uv run prek run --all-files   # run every hook manually
 ```
 
+## Sandbox
+
+[OpenCode](https://opencode.ai) can run in a Docker sandbox defined by `sbxenv.yaml` and
+`sbx.Dockerfile`. You need `sbx` and a running Docker engine (e.g. OrbStack). Run these from the host:
+
+```bash
+./sbx.configure-secrets.sh   # store API keys (--global: for all sandboxes)
+./sbx.start.sh               # build the image and start OpenCode
+./sbx.shell.sh               # open a shell in the sandbox
+./planner.serve.sh           # serve the web UI on http://127.0.0.1:8000
+```
+
+The server listens on `0.0.0.0` inside the sandbox, and the port is published on the host's
+loopback interface only. Only port 8000 is published, so passing `--port` to `planner.serve.sh`
+makes the UI unreachable from the host.
+
+An existing sandbox keeps its old image. After changing `sbx.Dockerfile`, run `sbx env rm` and
+then `./sbx.start.sh`. Removal discards anything stored only in the sandbox, including secrets
+scoped to it, so run `./sbx.configure-secrets.sh` again first unless you used `--global`.
+Also recreate the sandbox after adding a secret for the first time.
+
+The repo is mounted writable in the sandbox:
+
+- The agent can edit the scripts above, which run on the host. Review changes to them before
+  running them.
+- The agent can read `.env` through the shell (`opencode.jsonc` only blocks its read and edit
+  tools). Keep real keys out of `.env` and store them with `./sbx.configure-secrets.sh`.
+
 ## Configuration
 
 All settings are read from environment variables, falling back to `.env` in the project root
