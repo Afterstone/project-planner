@@ -95,4 +95,4 @@ also_copy = ["judge_rules.yaml"]
 source_paths = ["src/"]
 pytest_add_cli_args_test_selection = ["tests/", "-m", "not slow"]
 # mutate_only_covered_lines = true
-# mutants_dir = ".mutmut-cache"
+mutants_dir = ".mutmut_cache"
