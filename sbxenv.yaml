@@ -4,7 +4,7 @@ agent: opencode
 # The agent works in a private clone; this repo is mounted read-only
 workspace:
   path: .
-  clone: true
+  clone: false
 # additionalWorkspaces:
 #   - path: ../shared-docs
 #     readOnly: true
