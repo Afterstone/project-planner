@@ -38,6 +38,11 @@ repos:
         language: system
         types: [shell]
         exclude: ^\.agents/
+      - id: hadolint
+        name: hadolint
+        entry: uv run --frozen hadolint
+        language: system
+        types: [dockerfile]
       - id: ty
         name: ty
         entry: uv run --frozen ty check

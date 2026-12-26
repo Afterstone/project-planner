@@ -29,6 +29,7 @@ build-backend = "uv_build"
 dev = [
     "bandit>=1.9.4",
     "detect-secrets>=1.5.0",
+    "hadolint-py>=2.17.0.0",
     "httpx2>=2.18.1",
     "hypothesis>=6.177.1",
     "kingfisher-bin>=2.23.0",
