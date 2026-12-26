@@ -40,9 +40,11 @@ class ReviewAssembly:
             judge: QualityJudge = self._judge
             refiner: RefinementAssistant | None = self._refiner
         else:
-            assert self._reviewers is not None
-            judge = self._reviewers
-            refiner = self._refiner if self._refiner is not None else self._reviewers
+            reviewers = self._reviewers
+            if reviewers is None:
+                raise RuntimeError("ReviewAssembly requires either an injected judge or LLM reviewers.")
+            judge = reviewers
+            refiner = self._refiner if self._refiner is not None else reviewers
         return BacklogService(
             project_client,
             judge,
