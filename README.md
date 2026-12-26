@@ -70,6 +70,7 @@ environment variables only. A relative `JUDGE_RULES_FILE` is resolved from the w
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `ENVIRONMENT` | `production` | Runtime mode: `development` enables `serve` hot reload, `production` disables it (`dev`/`prod` aliases accepted) |
 | `GITHUB_PROJECT_TOKEN` | — | Classic PAT with `project` scope; used for Projects (v2) |
 | `GITHUB_PROJECT_OWNER` | `Afterstone` | Login owning the project |
 | `GITHUB_PROJECT_NUMBER` | `11` | Project (v2) number |
@@ -216,7 +217,9 @@ uv run project-planner serve --port 9000
 ```
 
 `serve` starts a [FastAPI](https://fastapi.tiangolo.com/) server with a dependency-free
-HTML/CSS/JavaScript dashboard (no Node build step). The page lets you:
+HTML/CSS/JavaScript dashboard (no Node build step). Production mode is the default and disables
+hot reloading. Enable development mode explicitly with `ENVIRONMENT=development` or `--dev` to
+restart the server on Python changes. The page lets you:
 
 - See board metadata and the items currently in `Backlog` and `Ready`.
 - Filter by status, verdict (`Needs work`, `Well written`, `Not reviewed`), or free-text search,

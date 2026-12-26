@@ -426,8 +426,8 @@ def test_serve_starts_uvicorn_with_the_web_app(
     settings = _settings()
     calls: list[dict[str, object]] = []
 
-    def _fake_run(app: object, *, host: str, port: int) -> None:
-        calls.append({"app": app, "host": host, "port": port})
+    def _fake_run(app: object, *, host: str, port: int, **kwargs: object) -> None:
+        calls.append({"app": app, "host": host, "port": port, **kwargs})
 
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(uvicorn, "run", _fake_run)
@@ -442,6 +442,85 @@ def test_serve_starts_uvicorn_with_the_web_app(
     app = calls[0]["app"]
     assert isinstance(app, FastAPI)
     assert app.title == "project-planner"
+    assert "reload" not in calls[0]
+
+
+@pytest.mark.parametrize("argv", [["serve", "--dev"], ["serve"]])
+def test_serve_dev_mode_enables_hot_reload(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> None:
+    settings = _settings(environment="development")
+    calls: list[dict[str, object]] = []
+
+    def _fake_run(app: object, *, host: str, port: int, **kwargs: object) -> None:
+        calls.append({"app": app, "host": host, "port": port, **kwargs})
+
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(uvicorn, "run", _fake_run)
+
+    result = _invoke(argv)
+
+    assert result.exit_code == 0
+    assert calls[0]["app"] == "project_planner.web:create_app"
+    assert calls[0]["factory"] is True
+    assert calls[0]["reload"] is True
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["serve", "--production"],
+        ["serve", "--no-reload"],
+    ],
+)
+def test_serve_production_mode_disables_hot_reload(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> None:
+    settings = _settings()
+    calls: list[dict[str, object]] = []
+
+    def _fake_run(app: object, *, host: str, port: int, **kwargs: object) -> None:
+        calls.append({"app": app, "host": host, "port": port, **kwargs})
+
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(uvicorn, "run", _fake_run)
+
+    result = _invoke(argv)
+
+    assert result.exit_code == 0
+    assert len(calls) == 1
+    assert isinstance(calls[0]["app"], FastAPI)
+    assert "reload" not in calls[0]
+
+
+def test_serve_production_environment_disables_hot_reload(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _settings(environment="production")
+    calls: list[dict[str, object]] = []
+
+    def _fake_run(app: object, *, host: str, port: int, **kwargs: object) -> None:
+        calls.append({"app": app, "host": host, "port": port, **kwargs})
+
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(uvicorn, "run", _fake_run)
+
+    result = _invoke(["serve"])
+
+    assert result.exit_code == 0
+    assert len(calls) == 1
+    assert isinstance(calls[0]["app"], FastAPI)
+    assert "reload" not in calls[0]
+
+
+def test_serve_dev_flag_overrides_production_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _settings(environment="production")
+    calls: list[dict[str, object]] = []
+
+    def _fake_run(app: object, *, host: str, port: int, **kwargs: object) -> None:
+        calls.append({"app": app, "host": host, "port": port, **kwargs})
+
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(uvicorn, "run", _fake_run)
+
+    result = _invoke(["serve", "--dev"])
+
+    assert result.exit_code == 0
+    assert calls[0]["reload"] is True
 
 
 def test_serve_rejects_invalid_port() -> None:
