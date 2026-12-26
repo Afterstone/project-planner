@@ -48,10 +48,12 @@ def test_cross_origin_guard_allows_same_origin_and_rejects_cross_site_requests()
     client = TestClient(_test_app())
 
     same_origin = client.post("/actions", headers={"Sec-Fetch-Site": "same-origin"})
+    direct_navigation = client.post("/actions", headers={"Sec-Fetch-Site": "none"})
     direct = client.post("/actions")
     cross_site = client.post("/actions", headers={"Sec-Fetch-Site": "cross-site"})
 
     assert same_origin.status_code == 200
+    assert direct_navigation.status_code == 200
     assert direct.status_code == 200
     assert cross_site.status_code == 403
     assert cross_site.json() == {"error": {"code": "cross_origin", "message": "Actions must come from the dashboard.", "hint": ""}}
