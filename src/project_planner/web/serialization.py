@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
+
 from project_planner.github import PROJECT_ACCESS_HINT, GitHubAccessError, GitHubAuthError, GitHubError, ProjectField, ProjectInfo, ProjectItem
 from project_planner.judge_rules import JudgeRulesError
 from project_planner.llm import LLMConfigError
@@ -11,9 +14,12 @@ from project_planner.refinement import RefinementError, RefinementResult
 from project_planner.service import ItemReview, ReviewReport
 
 __all__ = [
+    "DASHBOARD_ERROR_RULES",
     "EXPECTED_BACKEND_ERRORS",
+    "ErrorRule",
     "error_body",
     "error_payload",
+    "expected_error_types",
     "serialize_assessment",
     "serialize_item",
     "serialize_project",
@@ -24,13 +30,6 @@ __all__ = [
 
 _HTTP_BAD_GATEWAY = 502
 _HTTP_SERVICE_UNAVAILABLE = 503
-EXPECTED_BACKEND_ERRORS: tuple[type[Exception], ...] = (
-    GitHubError,
-    JudgeRulesError,
-    LLMConfigError,
-    LLMResponseError,
-    RefinementError,
-)
 
 
 def serialize_field(field: ProjectField) -> dict[str, object]:
@@ -104,32 +103,74 @@ def error_body(code: str, message: str, hint: str = "") -> dict[str, object]:
     return {"error": {"code": code, "message": message, "hint": hint}}
 
 
-def _known_error_payload(exc: Exception) -> tuple[int, dict[str, object]] | None:
-    if isinstance(exc, GitHubError):
-        if isinstance(exc, GitHubAuthError):
-            status, code, hint = _HTTP_SERVICE_UNAVAILABLE, "github_auth", ""
-        elif isinstance(exc, GitHubAccessError):
-            status, code, hint = _HTTP_BAD_GATEWAY, "github_access", PROJECT_ACCESS_HINT
-        else:
-            status, code, hint = _HTTP_BAD_GATEWAY, "github_error", ""
-        return status, error_body(code, str(exc), hint)
-    if isinstance(exc, (JudgeRulesError, LLMConfigError)):
-        code = "rules_error" if isinstance(exc, JudgeRulesError) else "llm_config"
-        return _HTTP_SERVICE_UNAVAILABLE, error_body(code, str(exc))
-    if isinstance(exc, (LLMResponseError, RefinementError)):
-        return _HTTP_BAD_GATEWAY, error_body("llm_error", str(exc))
+@dataclass(frozen=True, slots=True)
+class ErrorRule:
+    """Map matching domain exceptions to one readable HTTP error response.
+
+    Rules are checked in order, so a rule for a subclass must precede a rule for its base
+    class. ``message`` defaults to ``str(exc)``; a route namespace can set it when the domain
+    exception text is not suitable for browser display.
+    """
+
+    error_types: tuple[type[Exception], ...]
+    status_code: int
+    code: str
+    hint: str = ""
+    message: str | None = None
+
+    def matches(self, exc: Exception) -> bool:
+        return isinstance(exc, self.error_types)
+
+    def payload(self, exc: Exception) -> tuple[int, dict[str, object]]:
+        message = self.message if self.message is not None else str(exc)
+        return self.status_code, error_body(self.code, message, self.hint)
+
+
+DASHBOARD_ERROR_RULES: tuple[ErrorRule, ...] = (
+    ErrorRule((GitHubAuthError,), _HTTP_SERVICE_UNAVAILABLE, "github_auth"),
+    ErrorRule((GitHubAccessError,), _HTTP_BAD_GATEWAY, "github_access", PROJECT_ACCESS_HINT),
+    ErrorRule((GitHubError,), _HTTP_BAD_GATEWAY, "github_error"),
+    ErrorRule((JudgeRulesError,), _HTTP_SERVICE_UNAVAILABLE, "rules_error"),
+    ErrorRule((LLMConfigError,), _HTTP_SERVICE_UNAVAILABLE, "llm_config"),
+    ErrorRule((LLMResponseError, RefinementError), _HTTP_BAD_GATEWAY, "llm_error"),
+)
+EXPECTED_BACKEND_ERRORS: tuple[type[Exception], ...] = (
+    GitHubError,
+    JudgeRulesError,
+    LLMConfigError,
+    LLMResponseError,
+    RefinementError,
+)
+
+
+def expected_error_types(error_mapping: Sequence[ErrorRule]) -> tuple[type[Exception], ...]:
+    """Return every exception type handled by an error mapping, in rule order."""
+    return tuple(error_type for rule in error_mapping for error_type in rule.error_types)
+
+
+def _mapped_error_payload(exc: Exception, error_mapping: Sequence[ErrorRule]) -> tuple[int, dict[str, object]] | None:
+    for rule in error_mapping:
+        if rule.matches(exc):
+            return rule.payload(exc)
     return None
 
 
-def error_payload(exc: Exception, *, fallback_code: str = "review_failed") -> tuple[int, dict[str, object]]:
+def error_payload(
+    exc: Exception,
+    *,
+    fallback_code: str = "review_failed",
+    error_mapping: Sequence[ErrorRule] = DASHBOARD_ERROR_RULES,
+) -> tuple[int, dict[str, object]]:
     """Return the HTTP status and JSON body describing an error raised by a backend call.
 
-    Known domain errors map to specific codes and statuses. Anything else is reported under
-    ``fallback_code`` (``review_failed`` by default), which keeps unexpected provider errors
-    (for example an LLM authentication failure) readable in the browser instead of collapsing
-    into a bare 500 response.
+    Known domain errors map to specific codes and statuses through ``error_mapping``. A route
+    namespace passes its own :class:`ErrorRule` sequence without editing the dashboard mapping;
+    the dashboard keeps using :data:`DASHBOARD_ERROR_RULES` by default. Anything not matched by
+    the mapping is reported under ``fallback_code`` (``review_failed`` by default), which keeps
+    unexpected provider errors (for example an LLM authentication failure) readable in the
+    browser instead of collapsing into a bare 500 response.
     """
-    known = _known_error_payload(exc)
+    known = _mapped_error_payload(exc, error_mapping)
     if known is not None:
         return known
     return _HTTP_BAD_GATEWAY, error_body(fallback_code, f"{type(exc).__name__}: {exc}")
