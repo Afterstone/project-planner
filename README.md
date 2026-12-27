@@ -414,11 +414,13 @@ review/refinement dashboard, which is unchanged.
 The vertical's single SQLite database is initialized and upgraded through Alembic migrations on
 first use (`src/project_planner/training/migrations/`). It stores **Project Board Item** records
 with a real/synthetic **Provenance** discriminator, **Rubric Versions**, and their quality
-dimensions (descriptors plus 1–10 anchors). Set `TRAINING_DATABASE_URL` to use another SQLite
-file.
+dimensions (descriptors plus 1–10 anchors), plus persisted **Triage** results with their
+per-dimension scores and feedback, **Rubric Version** reference, and baseline artifact marker.
+Set `TRAINING_DATABASE_URL` to use another SQLite file.
 
 `TrainingService` in `training/service.py` is the single application service facade (kept
-CLI-ready for later). The **Rubric** view at `/training/` lets you:
+CLI-ready for later). The training page at `/training/` has **Rubric** and **Triage** views.
+The **Rubric** view lets you:
 
 - View the active **Rubric Version** and version history.
 - Regenerate a new active **Rubric Version** from the current judge rules using the
@@ -428,6 +430,19 @@ CLI-ready for later). The **Rubric** view at `/training/` lets you:
 - See readable errors for model, rules, or configuration failures without altering the active
   **Rubric Version**.
 
+The **Triage** view lets you:
+
+- Enter a **Project Board Item**'s title, description, and **Item Type** and evaluate it
+  against the active **Rubric Version** with the baseline **Triager** program, which uses the
+  **Triager** role model (`LLM_TRIAGER_*`).
+- Run one predictor per **Rubric** dimension in parallel and see each dimension's 1–10 score,
+  feedback, **Format Adherence** pass/fail when the **Item Type** has an expected writing form
+  (such as **User Story**), and the temporary unweighted aggregate score.
+- Persist each **Triage** result with its **Rubric Version** and baseline artifact reference,
+  then reload the history after a page refresh, with readable errors for missing rubric or
+  configuration problems. A single persisted result is also available from
+  `GET /training/api/triage/{id}`.
+
 Training API endpoints (mounted under `/training`):
 
 | Endpoint | Purpose |
@@ -436,3 +451,6 @@ Training API endpoints (mounted under `/training`):
 | `POST /training/api/rubric/derive` | Derive a new active **Rubric Version** from the current judge rules |
 | `POST /training/api/rubric/versions` | Save edited dimensions as a new immutable **Rubric Version** |
 | `POST /training/api/rubric/versions/{id}/activate` | Make a **Rubric Version** active |
+| `GET /training/api/triage` | Persisted **Triage** history |
+| `POST /training/api/triage` | Evaluate a **Project Board Item** against the active **Rubric Version** and persist the **Triage** |
+| `GET /training/api/triage/{id}` | Retrieve one persisted **Triage** result |
