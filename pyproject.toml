@@ -71,6 +71,7 @@ select = [
     "PL",   # pylint
     "RUF",  # Ruff-specific rules
     "ANN",  # type annotations
+    "UP045",  # non-pep604-annotation-optional
 ]
 ignore = []
 

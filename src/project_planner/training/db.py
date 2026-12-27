@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional, Protocol
+from typing import Any, Protocol
 
 from alembic import command
 from alembic.config import Config
@@ -72,7 +72,7 @@ class RubricDimensionRow(SQLModel, table=True):
     name: str
     descriptor: str
     anchors: list[str] = Field(sa_column=Column(JSON, nullable=False))
-    rubric_version: Optional["RubricVersionRow"] = Relationship(back_populates="dimensions")
+    rubric_version: RubricVersionRow | None = Relationship(back_populates="dimensions")
 
 
 class ProjectBoardItemRow(SQLModel, table=True):
