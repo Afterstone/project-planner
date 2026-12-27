@@ -1,12 +1,23 @@
 "use strict";
 
 const ANCHOR_COUNT = 10;
+const ITEM_TYPE_LABELS = {
+  user_story: "User story",
+  bug: "Bug",
+  incident: "Incident",
+  change_request: "Change request",
+  issue: "Issue",
+};
 
 const state = {
   activeVersion: null,
   versions: [],
   editing: false,
   busy: false,
+  runs: [],
+  items: [],
+  latestRunId: null,
+  eventSource: null,
 };
 
 const els = {};
@@ -79,9 +90,29 @@ function setBusy(busy) {
 }
 
 function formatDate(value) {
+  if (!value) return "";
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value || "";
+  if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString();
+}
+
+function itemTypeLabel(value) {
+  return ITEM_TYPE_LABELS[value] || value;
+}
+
+function runStatusLabel(status) {
+  if (status === "pending") return "Pending";
+  if (status === "running") return "Running";
+  if (status === "completed") return "Completed";
+  if (status === "failed") return "Failed";
+  return status || "Unknown";
+}
+
+function runStatusClass(status) {
+  if (status === "completed") return "badge active";
+  if (status === "failed") return "badge danger";
+  if (status === "running") return "badge running";
+  return "badge";
 }
 
 function dimensionCard(dimension) {
@@ -127,10 +158,14 @@ function renderActiveRubric() {
     els.activeRubric.append(empty);
     els.activeBadge.textContent = "None";
     els.activeBadge.className = "badge";
+    els.generationRubricBadge.textContent = "No active Rubric Version";
+    els.generationRubricBadge.className = "badge";
     return;
   }
   els.activeBadge.textContent = `v${active.version_number} active`;
   els.activeBadge.className = "badge active";
+  els.generationRubricBadge.textContent = `v${active.version_number} active`;
+  els.generationRubricBadge.className = "badge active";
   const meta = document.createElement("p");
   meta.className = "muted";
   meta.textContent = `${active.dimensions.length} quality dimension${active.dimensions.length === 1 ? "" : "s"} · created ${formatDate(active.created_at)}`;
@@ -316,13 +351,313 @@ async function activateVersion(versionId) {
   await runAction(() => requestJson(`api/rubric/versions/${versionId}/activate`, { method: "POST" }));
 }
 
+function upsertRun(run) {
+  const index = state.runs.findIndex((existing) => existing.id === run.id);
+  if (index >= 0) {
+    state.runs[index] = run;
+  } else {
+    state.runs.unshift(run);
+  }
+  state.runs.sort((left, right) => right.id - left.id);
+}
+
+function progressElement(run) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "run-progress";
+  const bar = document.createElement("progress");
+  bar.max = Math.max(run.total, 1);
+  bar.value = Math.min(run.completed, bar.max);
+  const text = document.createElement("span");
+  const percent = run.total > 0 ? Math.round((run.completed / run.total) * 100) : 0;
+  text.textContent = `${run.completed} / ${run.total} (${percent}%)`;
+  wrapper.append(bar, text);
+  return wrapper;
+}
+
+function renderLatestRun() {
+  const run = state.runs.find((candidate) => candidate.id === state.latestRunId) || state.runs[0] || null;
+  if (run) state.latestRunId = run.id;
+  els.latestRun.replaceChildren();
+  if (!run) {
+    els.runStatusBadge.textContent = "Idle";
+    els.runStatusBadge.className = "badge";
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "No generation Runs yet. Configure sampling above and start one.";
+    els.latestRun.append(empty);
+    return;
+  }
+  els.runStatusBadge.textContent = runStatusLabel(run.status);
+  els.runStatusBadge.className = runStatusClass(run.status);
+
+  const head = document.createElement("div");
+  head.className = "run-head";
+  const identity = document.createElement("strong");
+  identity.textContent = `Run #${run.id} · Rubric Version #${run.rubric_version_id}`;
+  head.append(identity, progressElement(run));
+
+  const timestamps = document.createElement("p");
+  timestamps.className = "muted";
+  const parts = [`Created ${formatDate(run.created_at)}`];
+  if (run.started_at) parts.push(`Started ${formatDate(run.started_at)}`);
+  if (run.completed_at) parts.push(`Ended ${formatDate(run.completed_at)}`);
+  timestamps.textContent = parts.join(" · ");
+
+  els.latestRun.append(head, timestamps);
+  if (run.error) {
+    const error = document.createElement("p");
+    error.className = "run-error";
+    error.textContent = run.error;
+    els.latestRun.append(error);
+  }
+}
+
+function renderRuns() {
+  els.runsList.replaceChildren();
+  if (state.runs.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "No generation Runs persisted yet.";
+    els.runsList.append(empty);
+    return;
+  }
+  for (const run of state.runs) {
+    const row = document.createElement("div");
+    row.className = `run-row${run.id === state.latestRunId ? " selected" : ""}`;
+
+    const meta = document.createElement("div");
+    meta.className = "run-meta";
+    const name = document.createElement("strong");
+    name.textContent = `Run #${run.id}`;
+    const badge = document.createElement("span");
+    badge.className = runStatusClass(run.status);
+    badge.textContent = runStatusLabel(run.status);
+    meta.append(name, badge, progressElement(run));
+    if (run.error) {
+      const error = document.createElement("span");
+      error.className = "run-error";
+      error.textContent = run.error;
+      meta.append(error);
+    }
+
+    const inspect = document.createElement("button");
+    inspect.type = "button";
+    inspect.textContent = "Inspect";
+    inspect.addEventListener("click", () => {
+      state.latestRunId = run.id;
+      renderLatestRun();
+      renderRuns();
+    });
+
+    row.append(meta, inspect);
+    els.runsList.append(row);
+  }
+}
+
+function renderGeneratedItems() {
+  els.generatedItems.replaceChildren();
+  els.generatedCount.textContent = String(state.items.length);
+  if (state.items.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "No generated items yet.";
+    els.generatedItems.append(empty);
+    return;
+  }
+  for (const item of state.items) {
+    const card = document.createElement("article");
+    card.className = "generated-item";
+
+    const head = document.createElement("div");
+    head.className = "generated-item-head";
+    const title = document.createElement("h3");
+    title.textContent = item.title;
+    const typeBadge = document.createElement("span");
+    typeBadge.className = "badge";
+    typeBadge.textContent = itemTypeLabel(item.item_type);
+    head.append(title, typeBadge);
+
+    const meta = document.createElement("p");
+    meta.className = "muted";
+    const metadata = item.provenance_metadata || {};
+    const sampling = metadata.sampling_context || {};
+    const metaParts = [`Run #${item.run_id ?? "?"}`, `Rubric Version #${item.rubric_version_id}`];
+    if (metadata.generator_model) metaParts.push(`Generator ${metadata.generator_model}`);
+    if (sampling.topic) metaParts.push(`Topic ${sampling.topic}`);
+    meta.textContent = `${metaParts.join(" · ")} · ${formatDate(item.created_at)}`;
+
+    const description = document.createElement("p");
+    description.className = "generated-description";
+    description.textContent = item.description;
+
+    const profile = document.createElement("details");
+    profile.className = "target-profile";
+    const summary = document.createElement("summary");
+    const targetProfile = item.target_profile || { scores: {}, aggregate_target: 0 };
+    summary.textContent = `Target Quality Profile · aggregate ${targetProfile.aggregate_target}/10`;
+    profile.append(summary);
+    const list = document.createElement("ul");
+    for (const [name, score] of Object.entries(targetProfile.scores || {})) {
+      const entry = document.createElement("li");
+      entry.textContent = `${name}: ${score}/10`;
+      list.append(entry);
+    }
+    profile.append(list);
+
+    card.append(head, meta, description, profile);
+    els.generatedItems.append(card);
+  }
+}
+
+async function loadGeneratedItems() {
+  const data = await requestJson("api/generation/items");
+  state.items = data.items || [];
+  renderGeneratedItems();
+}
+
+async function loadGeneration() {
+  const [runsData, itemsData] = await Promise.all([requestJson("api/generation/runs"), requestJson("api/generation/items")]);
+  state.runs = runsData.runs || [];
+  if (state.latestRunId === null && state.runs.length > 0) {
+    state.latestRunId = state.runs[0].id;
+  }
+  state.items = itemsData.items || [];
+  renderLatestRun();
+  renderRuns();
+  renderGeneratedItems();
+  const activeRun = state.runs.find((run) => run.status === "pending" || run.status === "running");
+  if (activeRun) subscribeToRun(activeRun.id);
+}
+
+function closeEventSource() {
+  if (state.eventSource) {
+    state.eventSource.close();
+    state.eventSource = null;
+  }
+}
+
+function subscribeToRun(runId) {
+  closeEventSource();
+  const source = new EventSource(apiUrl(`api/generation/runs/${runId}/events`));
+  state.eventSource = source;
+  let finished = false;
+
+  const handleEvent = (event) => {
+    let data;
+    try {
+      data = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (data && data.error) {
+      finished = true;
+      closeEventSource();
+      const error = data.error;
+      showError(new ApiError(error.message || "Generation Run stream failed.", error.hint, error.code, 0));
+      return;
+    }
+    if (!data || typeof data.status !== "string") return;
+    upsertRun(data);
+    state.latestRunId = data.id;
+    renderLatestRun();
+    renderRuns();
+    if (data.status === "completed" || data.status === "failed") {
+      finished = true;
+      closeEventSource();
+      loadGeneratedItems().catch(showError);
+    }
+  };
+
+  source.addEventListener("progress", handleEvent);
+  source.addEventListener("done", handleEvent);
+  source.addEventListener("failed", handleEvent);
+  source.onerror = () => {
+    if (finished || state.eventSource !== source) return;
+    closeEventSource();
+    showError(new ApiError("Lost connection to generation Run progress. Reload to refresh the Run."));
+  };
+}
+
+function collectGenerationConfig() {
+  const mix = {};
+  for (const input of document.querySelectorAll("[data-item-type]")) {
+    const weight = Number(input.value);
+    if (Number.isFinite(weight) && weight > 0) {
+      mix[input.dataset.itemType] = Math.trunc(weight);
+    }
+  }
+  const topics = els.generationTopics.value
+    .split(/[\n,]+/)
+    .map((topic) => topic.trim())
+    .filter(Boolean);
+  return {
+    count: Number(els.generationCount.value),
+    item_type_mix: mix,
+    topics,
+    min_score: Number(els.generationMinScore.value),
+    max_score: Number(els.generationMaxScore.value),
+  };
+}
+
+async function startGeneration(event) {
+  event.preventDefault();
+  clearError();
+  setBusy(true);
+  try {
+    const payload = collectGenerationConfig();
+    const data = await requestJson("api/generation/runs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    const run = data.run;
+    upsertRun(run);
+    state.latestRunId = run.id;
+    renderLatestRun();
+    renderRuns();
+    subscribeToRun(run.id);
+  } catch (error) {
+    showError(error);
+  } finally {
+    setBusy(false);
+  }
+}
+
+function switchView() {
+  const view = window.location.hash === "#generate" ? "generate" : "rubric";
+  for (const link of document.querySelectorAll("[data-view-link]")) {
+    const active = link.dataset.viewLink === view;
+    link.classList.toggle("active", active);
+    if (active) {
+      link.setAttribute("aria-current", "page");
+    } else {
+      link.removeAttribute("aria-current");
+    }
+  }
+  for (const panel of document.querySelectorAll("[data-view-panel]")) {
+    panel.hidden = panel.dataset.viewPanel !== view;
+  }
+  els.viewTitle.textContent = view === "generate" ? "Generate / grade" : "Rubric";
+}
+
 function init() {
   els.alert = document.getElementById("alert");
+  els.viewTitle = document.getElementById("view-title");
   els.activeBadge = document.getElementById("active-badge");
   els.activeRubric = document.getElementById("active-rubric");
   els.versionsList = document.getElementById("versions-list");
   els.editorSection = document.getElementById("editor-section");
   els.editorDimensions = document.getElementById("editor-dimensions");
+  els.generationRubricBadge = document.getElementById("generation-rubric-badge");
+  els.generationForm = document.getElementById("generation-form");
+  els.generationCount = document.getElementById("generation-count");
+  els.generationMinScore = document.getElementById("generation-min-score");
+  els.generationMaxScore = document.getElementById("generation-max-score");
+  els.generationTopics = document.getElementById("generation-topics");
+  els.latestRun = document.getElementById("latest-run");
+  els.runStatusBadge = document.getElementById("run-status-badge");
+  els.runsList = document.getElementById("runs-list");
+  els.generatedItems = document.getElementById("generated-items");
+  els.generatedCount = document.getElementById("generated-count");
 
   document.getElementById("derive-button").addEventListener("click", deriveRubric);
   document.getElementById("edit-button").addEventListener("click", () => openEditor(state.activeVersion));
@@ -334,8 +669,12 @@ function init() {
     state.editing = false;
     els.editorSection.hidden = true;
   });
+  els.generationForm.addEventListener("submit", startGeneration);
+  window.addEventListener("hashchange", switchView);
 
+  switchView();
   loadRubric().catch(showError);
+  loadGeneration().catch(showError);
 }
 
 document.addEventListener("DOMContentLoaded", init);

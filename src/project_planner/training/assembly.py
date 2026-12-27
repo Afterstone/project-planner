@@ -7,6 +7,7 @@ import threading
 from project_planner.config import Settings
 from project_planner.judge_rules import JudgeRuleSet, load_rule_set
 from project_planner.llm import build_role_lm
+from project_planner.training.generation_model import LLMItemGenerator
 from project_planner.training.rubric_model import LLMRubricDeriver
 from project_planner.training.service import TrainingService
 
@@ -32,9 +33,14 @@ class TrainingAssembly:
                 def load_rules() -> JudgeRuleSet:
                     return load_rule_set(settings.judge_rules_file)
 
+                strong_model = (settings.role_llm("strong").model or "").strip() or "<unset>"
                 self._service = TrainingService(
                     database_url=settings.training_database_url,
                     rubric_deriver=LLMRubricDeriver(lm_factory=lambda: build_role_lm("strong", settings)),
+                    item_generator=LLMItemGenerator(
+                        model_name=strong_model,
+                        lm_factory=lambda: build_role_lm("strong", settings),
+                    ),
                     rules_loader=load_rules,
                 )
             return self._service

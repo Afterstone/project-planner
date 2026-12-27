@@ -13,13 +13,14 @@ from sqlalchemy.orm import Mapped, relationship, sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlmodel import Field, Relationship, Session, SQLModel
 
-from project_planner.training.models import Provenance, utc_now
+from project_planner.training.models import Provenance, RunStatus, utc_now
 
 __all__ = [
     "MIGRATIONS_DIR",
     "ProjectBoardItemRow",
     "RubricDimensionRow",
     "RubricVersionRow",
+    "RunRow",
     "TrainingDatabase",
     "alembic_config",
     "upgrade_database",
@@ -95,6 +96,43 @@ def _provenance_column_type() -> Enum:
     )
 
 
+def _run_status_values(enum_class: type[RunStatus]) -> list[str]:
+    return [member.value for member in enum_class]
+
+
+def _run_status_column_type() -> Enum:
+    return Enum(
+        RunStatus,
+        name="ck_runs_status",
+        native_enum=False,
+        create_constraint=True,
+        values_callable=_run_status_values,
+    )
+
+
+class RunRow(SQLModel, table=True):
+    """Persisted background **Run** with status, progress, timestamps, and errors."""
+
+    __tablename__ = "runs"
+    __table_args__ = (
+        CheckConstraint("total >= 0", name="ck_runs_non_negative_total"),
+        CheckConstraint("completed >= 0", name="ck_runs_non_negative_completed"),
+        CheckConstraint("completed <= total", name="ck_runs_completed_within_total"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: str = Field(default="generation", index=True)
+    status: RunStatus = Field(sa_column=Column(_run_status_column_type(), nullable=False, index=True))
+    total: int = Field(default=0)
+    completed: int = Field(default=0)
+    error: str | None = Field(default=None)
+    rubric_version_id: int = Field(foreign_key="rubric_versions.id", index=True)
+    sampling_config: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
+    started_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    completed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+
+
 class ProjectBoardItemRow(SQLModel, table=True):
     """Persisted **Project Board Item** with a real/synthetic **Provenance** discriminator."""
 
@@ -107,6 +145,9 @@ class ProjectBoardItemRow(SQLModel, table=True):
     provenance: Provenance = Field(sa_column=Column(_provenance_column_type(), nullable=False, index=True))
     provenance_metadata: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     rubric_version_id: int | None = Field(default=None, foreign_key="rubric_versions.id", index=True)
+    run_id: int | None = Field(default=None, foreign_key="runs.id", index=True)
+    target_scores: dict[str, int] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    target_aggregate: float | None = Field(default=None)
     created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
 
 

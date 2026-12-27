@@ -5,11 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from rubric_dimension_helpers import dimension
 
 from project_planner.config import Settings
 from project_planner.judge_rules import RuleFileError
 from project_planner.llm import LLMConfigError
-from project_planner.training import TrainingAssembly
+from project_planner.training import ItemType, RunStatus, SamplingConfig, TrainingAssembly
 
 
 def _settings(tmp_path: Path, **overrides: object) -> Settings:
@@ -53,4 +54,21 @@ def test_assembly_uses_configured_rules_file_and_reports_missing_file_on_derive(
         service.derive_rubric()
 
     assert service.list_rubric_versions() == ()
+    service.close()
+
+
+def test_assembly_generation_run_persists_missing_strong_model_error(tmp_path: Path) -> None:
+    assembly = TrainingAssembly(_settings(tmp_path, llm_strong_model=None))
+    service = assembly.service()
+    version = service.create_rubric_version((dimension("Clarity"),))
+    service.activate_rubric_version(version.id)
+
+    started = service.start_generation_run(SamplingConfig(count=1, item_type_mix=((ItemType.ISSUE, 1),), topics=("planning",)))
+    failed = service.wait_for_run(started.id, timeout=5)
+
+    assert failed.status is RunStatus.FAILED
+    assert failed.error is not None
+    assert "LLM_STRONG_MODEL is not set" in failed.error
+    assert failed.completed == 0
+    assert service.list_generated_items() == ()
     service.close()

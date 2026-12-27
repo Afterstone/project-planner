@@ -4,12 +4,25 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
 from rubric_dimension_helpers import dimension, dimension_payload
 
-from project_planner.training import RubricVersion
+from project_planner.training import (
+    GenerationValidationError,
+    ItemType,
+    Provenance,
+    QualityProfile,
+    RubricVersion,
+    Run,
+    RunStatus,
+    SyntheticProjectBoardItem,
+)
 from project_planner.web.training_serialization import (
     CreateRubricVersionRequest,
+    StartGenerationRunRequest,
+    serialize_generated_item,
     serialize_rubric_version,
+    serialize_run,
 )
 
 _CREATED_AT = datetime(2026, 12, 27, 10, 30, tzinfo=UTC)
@@ -37,3 +50,94 @@ def test_create_rubric_version_request_converts_payload_to_rubric_dimensions() -
     request = CreateRubricVersionRequest.model_validate({"dimensions": [dimension_payload("Clarity", descriptor="Clear wording")]})
 
     assert [payload.to_dimension() for payload in request.dimensions] == [dimension("Clarity", descriptor="Clear wording")]
+
+
+def test_serialize_run_emits_status_progress_timestamps_and_errors() -> None:
+    run = Run(
+        id=7,
+        kind="generation",
+        status=RunStatus.FAILED,
+        total=4,
+        completed=1,
+        error="provider unavailable",
+        rubric_version_id=3,
+        sampling_config={"count": 4, "item_types": ["bug"]},
+        created_at=_CREATED_AT,
+        started_at=_CREATED_AT,
+        completed_at=_CREATED_AT,
+    )
+
+    assert serialize_run(run) == {
+        "id": 7,
+        "kind": "generation",
+        "status": "failed",
+        "total": 4,
+        "completed": 1,
+        "progress": 0.25,
+        "error": "provider unavailable",
+        "rubric_version_id": 3,
+        "sampling_config": {"count": 4, "item_types": ["bug"]},
+        "created_at": "2026-12-27T10:30:00+00:00",
+        "started_at": "2026-12-27T10:30:00+00:00",
+        "completed_at": "2026-12-27T10:30:00+00:00",
+    }
+
+
+def test_serialize_generated_item_emits_target_profile_and_provenance() -> None:
+    item = SyntheticProjectBoardItem(
+        id=11,
+        item_type=ItemType.USER_STORY,
+        title="Add audit log",
+        description="As an admin, I want an audit log so that I can trace changes.",
+        rubric_version_id=3,
+        target_profile=QualityProfile.from_mapping({"Clarity": 8, "Scope": 4}),
+        provenance=Provenance.SYNTHETIC,
+        provenance_metadata={
+            "generator_model": "strong-model-v1",
+            "sampling_context": {"strategy": "stratified", "topic": "auditing"},
+        },
+        run_id=7,
+        created_at=_CREATED_AT,
+    )
+
+    assert serialize_generated_item(item) == {
+        "id": 11,
+        "item_type": "user_story",
+        "title": "Add audit log",
+        "description": "As an admin, I want an audit log so that I can trace changes.",
+        "rubric_version_id": 3,
+        "target_profile": {"scores": {"Clarity": 8, "Scope": 4}, "aggregate_target": 6.0},
+        "provenance": "synthetic",
+        "provenance_metadata": {
+            "generator_model": "strong-model-v1",
+            "sampling_context": {"strategy": "stratified", "topic": "auditing"},
+        },
+        "run_id": 7,
+        "created_at": "2026-12-27T10:30:00+00:00",
+    }
+
+
+def test_start_generation_run_request_converts_payload_to_sampling_config() -> None:
+    request = StartGenerationRunRequest.model_validate(
+        {
+            "count": 4,
+            "item_type_mix": {"user_story": 2, "bug": 1},
+            "topics": ["authentication", "billing"],
+            "min_score": 2,
+            "max_score": 9,
+        }
+    )
+
+    config = request.to_config()
+
+    assert config.count == 4
+    assert config.item_type_mix == ((ItemType.USER_STORY, 2), (ItemType.BUG, 1))
+    assert config.topics == ("authentication", "billing")
+    assert config.score_range == (2, 9)
+
+
+def test_start_generation_run_request_rejects_unknown_item_type_and_invalid_config() -> None:
+    with pytest.raises(GenerationValidationError, match="Unknown Item Type"):
+        StartGenerationRunRequest.model_validate({"item_type_mix": {"epic": 1}}).to_config()
+    with pytest.raises(GenerationValidationError, match="count must be greater than 0"):
+        StartGenerationRunRequest.model_validate({"count": 0}).to_config()

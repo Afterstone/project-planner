@@ -3,65 +3,126 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Training · Rubric · project-planner</title>
+    <title>Training · project-planner</title>
     <link rel="stylesheet" href="./static/styles.css" />
   </head>
   <body>
     <header class="topbar">
       <div>
         <p class="eyebrow">Synthetic training</p>
-        <h1>Rubric</h1>
+        <h1 id="view-title">Rubric</h1>
       </div>
       <nav class="tabs" aria-label="Training views">
-        <span class="tab active" aria-current="page">Rubric</span>
+        <a class="tab active" href="#rubric" data-view-link="rubric" aria-current="page">Rubric</a>
+        <a class="tab" href="#generate" data-view-link="generate">Generate / grade</a>
       </nav>
     </header>
 
     <main class="layout">
-      <section class="panel toolbar-panel" aria-labelledby="rubric-actions-heading">
-        <div>
-          <h2 id="rubric-actions-heading">Rubric Versions</h2>
-          <p class="muted">Regenerate from the current judge rules with the strong model, or edit the active Rubric Version as a new immutable version.</p>
-        </div>
-        <div class="actions">
-          <button id="derive-button" class="primary" type="button">Regenerate from judge rules</button>
-          <button id="edit-button" type="button">Edit as new version</button>
-        </div>
-      </section>
-
       <div id="alert" class="alert" role="alert" hidden></div>
 
-      <section class="panel" aria-labelledby="active-heading">
-        <div class="section-head">
-          <h2 id="active-heading">Active Rubric Version</h2>
-          <span id="active-badge" class="badge">None</span>
-        </div>
-        <div id="active-rubric" class="rubric-content">
-          <p class="muted">No active Rubric Version yet. Regenerate one from the judge rules to begin.</p>
-        </div>
-      </section>
-
-      <section id="editor-section" class="panel" aria-labelledby="editor-heading" hidden>
-        <div class="section-head">
+      <div class="view-panel" data-view-panel="rubric">
+        <section class="panel toolbar-panel" aria-labelledby="rubric-actions-heading">
           <div>
-            <h2 id="editor-heading">Edit Rubric Version</h2>
-            <p class="muted">Saving creates a new immutable Rubric Version; older versions stay unchanged.</p>
+            <h2 id="rubric-actions-heading">Rubric Versions</h2>
+            <p class="muted">Regenerate from the current judge rules with the strong model, or edit the active Rubric Version as a new immutable version.</p>
           </div>
           <div class="actions">
-            <button id="add-dimension-button" type="button">Add dimension</button>
-            <button id="save-version-button" class="primary" type="button">Save as new version</button>
-            <button id="cancel-edit-button" type="button">Cancel</button>
+            <button id="derive-button" class="primary" type="button">Regenerate from judge rules</button>
+            <button id="edit-button" type="button">Edit as new version</button>
           </div>
-        </div>
-        <div id="editor-dimensions" class="editor-dimensions"></div>
-      </section>
+        </section>
 
-      <section class="panel" aria-labelledby="versions-heading">
-        <div class="section-head">
-          <h2 id="versions-heading">Version history</h2>
-        </div>
-        <div id="versions-list" class="versions-list"></div>
-      </section>
+        <section class="panel" aria-labelledby="active-heading">
+          <div class="section-head">
+            <h2 id="active-heading">Active Rubric Version</h2>
+            <span id="active-badge" class="badge">None</span>
+          </div>
+          <div id="active-rubric" class="rubric-content">
+            <p class="muted">No active Rubric Version yet. Regenerate one from the judge rules to begin.</p>
+          </div>
+        </section>
+
+        <section id="editor-section" class="panel" aria-labelledby="editor-heading" hidden>
+          <div class="section-head">
+            <div>
+              <h2 id="editor-heading">Edit Rubric Version</h2>
+              <p class="muted">Saving creates a new immutable Rubric Version; older versions stay unchanged.</p>
+            </div>
+            <div class="actions">
+              <button id="add-dimension-button" type="button">Add dimension</button>
+              <button id="save-version-button" class="primary" type="button">Save as new version</button>
+              <button id="cancel-edit-button" type="button">Cancel</button>
+            </div>
+          </div>
+          <div id="editor-dimensions" class="editor-dimensions"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="versions-heading">
+          <div class="section-head">
+            <h2 id="versions-heading">Version history</h2>
+          </div>
+          <div id="versions-list" class="versions-list"></div>
+        </section>
+      </div>
+
+      <div class="view-panel" data-view-panel="generate" hidden>
+        <section class="panel" aria-labelledby="generation-heading">
+          <div class="section-head">
+            <div>
+              <h2 id="generation-heading">Generate Synthetic Project Board Items</h2>
+              <p class="muted">Configure sampling, start a persisted generation Run, and follow its progress live.</p>
+            </div>
+            <span id="generation-rubric-badge" class="badge">No active Rubric Version</span>
+          </div>
+          <form id="generation-form" class="generation-form">
+            <fieldset class="item-type-mix">
+              <legend>Item Type mix (relative weights)</legend>
+              <div class="mix-grid">
+                <label>User story <input id="mix-user_story" data-item-type="user_story" type="number" min="0" step="1" value="1" /></label>
+                <label>Bug <input id="mix-bug" data-item-type="bug" type="number" min="0" step="1" value="1" /></label>
+                <label>Incident <input id="mix-incident" data-item-type="incident" type="number" min="0" step="1" value="1" /></label>
+                <label>Change request <input id="mix-change_request" data-item-type="change_request" type="number" min="0" step="1" value="1" /></label>
+                <label>Issue <input id="mix-issue" data-item-type="issue" type="number" min="0" step="1" value="1" /></label>
+              </div>
+            </fieldset>
+            <div class="form-grid">
+              <label>Count <input id="generation-count" type="number" min="1" step="1" value="5" required /></label>
+              <label>Minimum target score <input id="generation-min-score" type="number" min="1" max="10" step="1" value="1" required /></label>
+              <label>Maximum target score <input id="generation-max-score" type="number" min="1" max="10" step="1" value="10" required /></label>
+            </div>
+            <label>Topics (one per line) <textarea id="generation-topics" rows="2" required>General</textarea></label>
+            <div class="actions">
+              <button id="start-generation-button" class="primary" type="submit">Start generation Run</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel" aria-labelledby="run-heading">
+          <div class="section-head">
+            <h2 id="run-heading">Run progress</h2>
+            <span id="run-status-badge" class="badge">Idle</span>
+          </div>
+          <div id="latest-run" class="run-detail">
+            <p class="muted">No generation Runs yet.</p>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="runs-heading">
+          <div class="section-head">
+            <h2 id="runs-heading">Run history</h2>
+          </div>
+          <div id="runs-list" class="runs-list"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="generated-heading">
+          <div class="section-head">
+            <h2 id="generated-heading">Generated items</h2>
+            <span id="generated-count" class="badge">0</span>
+          </div>
+          <div id="generated-items" class="generated-items"></div>
+        </section>
+      </div>
     </main>
 
     <script src="./static/app.js" defer></script>

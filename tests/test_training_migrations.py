@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from alembic import command
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Enum, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
-from project_planner.training import Provenance, TrainingDatabase, upgrade_database
-from project_planner.training.db import ProjectBoardItemRow, RubricDimensionRow, RubricVersionRow, alembic_config
+from project_planner.training import Provenance, RunStatus, TrainingDatabase, upgrade_database
+from project_planner.training.db import ProjectBoardItemRow, RubricDimensionRow, RubricVersionRow, RunRow, alembic_config
 
 
 def _url(tmp_path: Path) -> str:
@@ -28,17 +30,44 @@ def test_upgrade_database_initializes_empty_sqlite_database_to_head(tmp_path: Pa
     assert database_file.exists()
     with TrainingDatabase(url, migrate=False) as database:
         inspector = inspect(database.engine)
-        assert {"rubric_versions", "rubric_dimensions", "project_board_items", "alembic_version"} <= database.table_names()
+        assert {"rubric_versions", "rubric_dimensions", "project_board_items", "runs", "alembic_version"} <= database.table_names()
 
         version_columns = {column["name"] for column in inspector.get_columns("rubric_versions")}
         assert {"id", "version_number", "is_active", "created_at"} <= version_columns
         dimension_columns = {column["name"] for column in inspector.get_columns("rubric_dimensions")}
         assert {"id", "rubric_version_id", "position", "name", "descriptor", "anchors"} <= dimension_columns
         item_columns = {column["name"] for column in inspector.get_columns("project_board_items")}
-        assert {"id", "item_type", "title", "description", "provenance", "provenance_metadata", "rubric_version_id", "created_at"} <= item_columns
+        assert {
+            "id",
+            "item_type",
+            "title",
+            "description",
+            "provenance",
+            "provenance_metadata",
+            "rubric_version_id",
+            "run_id",
+            "target_scores",
+            "target_aggregate",
+            "created_at",
+        } <= item_columns
+        run_columns = {column["name"] for column in inspector.get_columns("runs")}
+        assert {
+            "id",
+            "kind",
+            "status",
+            "total",
+            "completed",
+            "error",
+            "rubric_version_id",
+            "sampling_config",
+            "created_at",
+            "started_at",
+            "completed_at",
+        } <= run_columns
 
         foreign_keys = inspector.get_foreign_keys("rubric_dimensions")
         assert any(key["referred_table"] == "rubric_versions" for key in foreign_keys)
+        assert any(key["referred_table"] == "runs" for key in inspector.get_foreign_keys("project_board_items"))
 
         with database.engine.connect() as connection:
             context = MigrationContext.configure(connection)
@@ -167,3 +196,101 @@ def test_upgrade_database_is_idempotent(tmp_path: Path) -> None:
 
     with TrainingDatabase(url, migrate=False) as database:
         assert {"rubric_versions", "rubric_dimensions", "project_board_items"} <= database.table_names()
+
+
+def test_runs_schema_persists_status_progress_timestamps_and_errors_with_checks(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url)
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        version = RubricVersionRow(version_number=1, is_active=True)
+        session.add(version)
+        session.flush()
+        run = RunRow(
+            kind="generation",
+            status=RunStatus.RUNNING,
+            total=3,
+            completed=1,
+            error=None,
+            rubric_version_id=version.id or 0,
+            sampling_config={"count": 3},
+            created_at=datetime(2026, 12, 27, tzinfo=UTC),
+            started_at=datetime(2026, 12, 27, tzinfo=UTC),
+        )
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+
+        assert run.status is RunStatus.RUNNING
+        assert run.completed == 1
+        assert run.total == 3
+        assert run.sampling_config == {"count": 3}
+
+        session.add(
+            ProjectBoardItemRow(
+                item_type="user_story",
+                title="Generated",
+                description="As a user, I want x so that y.",
+                provenance=Provenance.SYNTHETIC,
+                provenance_metadata={"generator_model": "strong-model"},
+                rubric_version_id=version.id,
+                run_id=run.id,
+                target_scores={"Clarity": 5},
+                target_aggregate=5.0,
+            )
+        )
+        session.commit()
+
+        session.add(RunRow(kind="generation", status=RunStatus.FAILED, total=2, completed=3, rubric_version_id=version.id or 0, sampling_config={}))
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+        session.add(RunRow(kind="generation", status="other", total=2, completed=0, rubric_version_id=version.id or 0, sampling_config={}))
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+
+def test_upgrade_database_downgrades_and_upgrades_generation_runs(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url)
+    command.downgrade(alembic_config(url), "0001_training_skeleton")
+    with TrainingDatabase(url, migrate=False) as database:
+        assert "runs" not in database.table_names()
+        item_columns = {column["name"] for column in inspect(database.engine).get_columns("project_board_items")}
+        assert "run_id" not in item_columns
+
+    upgrade_database(url)
+    with TrainingDatabase(url, migrate=False) as database:
+        assert "runs" in database.table_names()
+
+
+def test_generation_migration_preserves_existing_project_board_items_and_rubric_versions(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url, revision="0001_training_skeleton")
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        created_at = datetime(2026, 12, 26, tzinfo=UTC).isoformat()
+        session.execute(
+            text("INSERT INTO rubric_versions (version_number, is_active, created_at) VALUES (1, 1, :created_at)"),
+            {"created_at": created_at},
+        )
+        session.execute(
+            text(
+                "INSERT INTO project_board_items "
+                "(item_type, title, description, provenance, provenance_metadata, rubric_version_id, created_at) "
+                "VALUES ('issue', 'Existing item', 'From before generation Runs.', 'real', "
+                ":metadata, 1, :created_at)"
+            ),
+            {"metadata": '{"repository": "Afterstone/project-planner"}', "created_at": created_at},
+        )
+        session.commit()
+
+    upgrade_database(url)
+
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        item = session.scalars(select(ProjectBoardItemRow)).one()
+        assert item.title == "Existing item"
+        assert item.provenance is Provenance.REAL
+        assert item.run_id is None
+        assert item.target_scores is None
+        assert item.target_aggregate is None
+        assert session.scalars(select(RubricVersionRow)).one().version_number == 1

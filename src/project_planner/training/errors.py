@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-__all__ = ["RubricValidationError", "RubricVersionNotFoundError", "TrainingError"]
+__all__ = [
+    "GenerationValidationError",
+    "RubricValidationError",
+    "RubricVersionNotFoundError",
+    "RunNotFoundError",
+    "TrainingError",
+]
 
 
 class TrainingError(RuntimeError):
@@ -15,3 +21,11 @@ class RubricValidationError(TrainingError):
 
 class RubricVersionNotFoundError(TrainingError):
     """Raised when a Rubric Version is requested but does not exist."""
+
+
+class GenerationValidationError(TrainingError):
+    """Raised when a generation request or sampled target is invalid."""
+
+
+class RunNotFoundError(TrainingError):
+    """Raised when a persisted **Run** is requested but does not exist."""
