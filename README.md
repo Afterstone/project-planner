@@ -374,6 +374,8 @@ The web code lives in `src/project_planner/web/`:
   readable error payloads.
 - `training_app.py` — `create_training_app()` builds the training vertical's own JSON routes,
   error mapping, and `/training/` static page.
+- `training_serialization.py` — converts training domain models to JSON and defines the
+  training API's request payloads.
 - `training_static/` — the training vertical's own `index.html`, `styles.css`, and `app.js`
   (no shared frontend state with the review dashboard).
 - `static/` — `index.html`, `styles.css`, and `app.js`.
