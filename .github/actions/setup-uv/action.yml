@@ -6,9 +6,13 @@ inputs:
     required: false
     default: ''
   sync:
-    description: Whether to run uv sync --frozen after installing uv.
+    description: Whether to run uv sync after installing uv.
     required: false
     default: 'true'
+  sync-args:
+    description: Arguments passed to uv sync. Defaults to a lean dev-only sync for Secrets scanning and --frozen otherwise.
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -24,5 +28,18 @@ runs:
       shell: bash
     - name: Sync dependencies
       if: inputs.sync == 'true'
-      run: uv sync --frozen
+      env:
+        SYNC_ARGS: ${{ inputs.sync-args }}
+        WORKFLOW_NAME: ${{ github.workflow }}
+      run: |
+        if [ -z "$SYNC_ARGS" ]; then
+          if [ "$WORKFLOW_NAME" = "Security / Secrets scanning" ]; then
+            SYNC_ARGS="--frozen --only-group dev --no-install-project"
+            echo "UV_NO_SYNC=1" >> "$GITHUB_ENV"
+          else
+            SYNC_ARGS="--frozen"
+          fi
+        fi
+        read -r -a sync_args <<< "$SYNC_ARGS"
+        uv sync "${sync_args[@]}"
       shell: bash
