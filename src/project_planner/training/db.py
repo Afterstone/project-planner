@@ -1,13 +1,15 @@
 """SQLModel tables, SQLite engine setup, and Alembic migration entry point."""
 
+from __future__ import annotations
+
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol, Self
+from typing import Any, Protocol
 
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Engine, Enum, Index, UniqueConstraint, create_engine, event, inspect, text
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Mapped, relationship, sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlmodel import Field, Relationship, Session, SQLModel
 
@@ -50,9 +52,13 @@ class RubricVersionRow(SQLModel, table=True):
     version_number: int = Field(index=True, unique=True)
     is_active: bool = Field(default=False, index=True)
     created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
-    dimensions: list[RubricDimensionRow] = Relationship(  # ty: ignore[unresolved-reference] - PEP 649 resolves this forward reference after the module loads
-        back_populates="rubric_version",
-        sa_relationship_kwargs={"cascade": "all, delete-orphan", "order_by": "RubricDimensionRow.position"},
+    dimensions: Mapped[list[RubricDimensionRow]] = Relationship(
+        sa_relationship=relationship(
+            "RubricDimensionRow",
+            back_populates="rubric_version",
+            cascade="all, delete-orphan",
+            order_by="RubricDimensionRow.position",
+        )
     )
 
 
@@ -72,7 +78,7 @@ class RubricDimensionRow(SQLModel, table=True):
     name: str
     descriptor: str
     anchors: list[str] = Field(sa_column=Column(JSON, nullable=False))
-    rubric_version: RubricVersionRow | None = Relationship(back_populates="dimensions")
+    rubric_version: Mapped[RubricVersionRow | None] = Relationship(sa_relationship=relationship("RubricVersionRow", back_populates="dimensions"))
 
 
 def _provenance_values(enum_class: type[Provenance]) -> list[str]:
@@ -159,7 +165,7 @@ class TrainingDatabase:
         """Close pooled connections."""
         self.engine.dispose()
 
-    def __enter__(self) -> Self:
+    def __enter__(self) -> TrainingDatabase:
         return self
 
     def __exit__(self, *args: object) -> None:
