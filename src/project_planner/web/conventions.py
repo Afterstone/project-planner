@@ -9,18 +9,26 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import TypeVar
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from project_planner.web.serialization import EXPECTED_BACKEND_ERRORS, error_body, error_payload
+from project_planner.web.serialization import (
+    DASHBOARD_ERROR_RULES,
+    EXPECTED_BACKEND_ERRORS,
+    ErrorRule,
+    error_body,
+    error_payload,
+    expected_error_types,
+)
 
 __all__ = [
     "DEFAULT_CROSS_ORIGIN_MESSAGE",
     "EXPECTED_BACKEND_ERRORS",
+    "ErrorRule",
     "call_backend",
     "cross_origin_guard",
     "install_error_handlers",
@@ -62,17 +70,26 @@ def cross_origin_guard(*, message: str = DEFAULT_CROSS_ORIGIN_MESSAGE) -> Callab
 def call_backend(
     operation: Callable[[], _T],
     *,
-    expected_errors: tuple[type[Exception], ...] = EXPECTED_BACKEND_ERRORS,
+    error_mapping: Sequence[ErrorRule] = DASHBOARD_ERROR_RULES,
     logger: logging.Logger | None = None,
     fallback_code: str = "review_failed",
 ) -> _T:
-    """Run a backend call and translate failures into readable HTTP error payloads."""
+    """Run a backend call and translate failures into readable HTTP error payloads.
+
+    ``error_mapping`` is the extension seam for another route namespace: pass its own
+    :class:`ErrorRule` sequence to map its domain errors without touching the dashboard rules.
+    Exception types covered by that mapping count as expected and are not logged with a
+    traceback as unexpected errors; the previous separate ``expected_errors`` hook was removed
+    because it duplicated the mapping's exception types. ``fallback_code`` names the envelope
+    code for unmapped errors so a namespace can avoid the dashboard-specific ``review_failed``.
+    """
+    expected_errors = expected_error_types(error_mapping)
     try:
         return operation()
     except Exception as exc:
         if not isinstance(exc, expected_errors):
             (logger or _LOGGER).exception("Unexpected backend error in the web API")
-        status_code, body = error_payload(exc, fallback_code=fallback_code)
+        status_code, body = error_payload(exc, fallback_code=fallback_code, error_mapping=error_mapping)
         raise HTTPException(status_code=status_code, detail=body) from exc
 
 
