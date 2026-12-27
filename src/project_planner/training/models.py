@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, cast
+from typing import cast
 
 from project_planner.training.errors import RubricValidationError
 
@@ -14,7 +14,6 @@ __all__ = [
     "ANCHOR_COUNT",
     "MAX_SCORE",
     "MIN_SCORE",
-    "ProjectBoardItem",
     "Provenance",
     "RubricDimension",
     "RubricVersion",
@@ -100,20 +99,6 @@ class RubricVersion:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "dimensions", validate_dimensions(self.dimensions))
-
-
-@dataclass(frozen=True, slots=True)
-class ProjectBoardItem:
-    """A persisted **Project Board Item** with its **Provenance**."""
-
-    id: int
-    item_type: str
-    title: str
-    description: str
-    provenance: Provenance
-    provenance_metadata: dict[str, Any]
-    rubric_version_id: int | None
-    created_at: datetime
 
 
 def utc_now() -> datetime:
