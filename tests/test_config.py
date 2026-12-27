@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from project_planner.config import Settings
+from project_planner.llm import LLMConfigError, build_lm, build_role_lm
 
 
 def test_defaults() -> None:
@@ -205,6 +206,7 @@ def test_invalid_role_specific_configuration_does_not_break_loading_other_settin
         _env_file=None,
         llm_provider="openrouter",
         openrouter_api_key="sk-or-test",
+        llm_strong_model="some-model",
         llm_strong_max_tokens="lots",
         llm_triager_provider="not-a-provider",
         llm_triager_model="some-model",
@@ -212,9 +214,11 @@ def test_invalid_role_specific_configuration_does_not_break_loading_other_settin
     )
 
     assert settings.llm_provider == "openrouter"
-    assert settings.llm_strong_max_tokens == "lots"
-    assert settings.llm_triager_provider == "not-a-provider"
-    assert settings.llm_triager_temperature == "hot"
+    assert build_lm(settings) is not None
+    with pytest.raises(LLMConfigError, match="LLM_STRONG_MAX_TOKENS must be a whole number"):
+        build_role_lm("strong", settings)
+    with pytest.raises(LLMConfigError, match="LLM_TRIAGER_PROVIDER"):
+        build_role_lm("triager", settings)
 
 
 def test_role_llm_rejects_unknown_role() -> None:

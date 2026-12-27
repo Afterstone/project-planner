@@ -2,26 +2,27 @@
 
 from __future__ import annotations
 
-import math
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypedDict, get_args
+from typing import TypedDict, TypeVar, get_args
 
 import dspy
 from pydantic import SecretStr
 
-from project_planner.config import LLMProvider, LLMRole, ReasoningEffort, Settings, get_settings
+from project_planner.config import (
+    ROLE_LLM_SPECS,
+    LLMProvider,
+    LLMRole,
+    ReasoningEffort,
+    RoleValueError,
+    Settings,
+    get_settings,
+    parse_role_max_tokens,
+    parse_role_temperature,
+)
 
 __all__ = ["LLMConfigError", "LLMRole", "build_lm", "build_role_lm", "configure_dspy", "describe_llm", "resolve_provider"]
 
-_ROLE_ENV_PREFIX: dict[LLMRole, str] = {
-    "strong": "LLM_STRONG",
-    "triager": "LLM_TRIAGER",
-}
-_ROLE_LABEL: dict[LLMRole, str] = {
-    "strong": "Strong LLM role",
-    "triager": "Triager LLM role",
-}
-_PROVIDERS: tuple[str, ...] = get_args(LLMProvider)
 _REASONING_EFFORTS: tuple[str, ...] = get_args(ReasoningEffort)
 
 
@@ -73,84 +74,133 @@ def _generation_options(temperature: float, max_tokens: int, reasoning_effort: s
 
 
 @dataclass(frozen=True)
-class _LMRequest:
+class _LMConfig:
+    """Fully resolved LLM construction configuration."""
+
     provider: str
     model: str | None
     model_env_var: str
-    temperature: float
-    max_tokens: int
-    reasoning_effort: str | None
+    generation_options: _GenerationOptions
     role_label: str | None = None
 
 
-def _build_provider_lm(settings: Settings, request: _LMRequest) -> dspy.LM:
-    provider = request.provider
-    model = request.model
-    model_env_var = request.model_env_var
-    generation_options = _generation_options(request.temperature, request.max_tokens, request.reasoning_effort)
-    prefix = f"{request.role_label}: " if request.role_label else ""
-
-    if provider == "openrouter":
-        api_key = _secret_value(settings.openrouter_api_key)
-        if api_key is None:
-            raise LLMConfigError(f"{prefix}openrouter is selected but OPENROUTER_API_KEY is not set. Add your key from https://openrouter.ai/keys to .env.")
-        resolved_model = _required(
-            model,
-            env_var=model_env_var,
-            provider="openrouter",
-            hint="Set it to an OpenRouter model id such as 'anthropic/claude-sonnet-5.6'.",
-        )
-        resolved_model = _without_prefix(resolved_model, "openrouter/")
-        return dspy.LM(
-            f"openrouter/{resolved_model}",
-            api_key=api_key,
-            model_type="chat",
-            **generation_options,
-        )
-
-    if provider == "ollama":
-        resolved_model = _required(
-            model,
-            env_var=model_env_var,
-            provider="ollama",
-            hint="Set it to an installed Ollama model, e.g. 'qwen3:8b' (see `ollama list`).",
-        )
-        resolved_model = _without_prefix(resolved_model, "ollama/")
-        return dspy.LM(
-            f"ollama/{resolved_model}",
-            api_base=settings.ollama_base_url,
-            model_type="chat",
-            **generation_options,
-        )
-
-    if provider == "lmstudio":
-        resolved_model = _required(
-            model,
-            env_var=model_env_var,
-            provider="lmstudio",
-            hint="Set it to the model id shown by LM Studio's local server (GET /v1/models).",
-        )
-        resolved_model = _without_prefix(resolved_model, "openai/", "lmstudio/")
-        api_key = _secret_value(settings.lmstudio_api_key) or "lm-studio"
-        return dspy.LM(
-            f"openai/{resolved_model}",
-            api_base=settings.lmstudio_base_url,
-            api_key=api_key,
-            model_type="chat",
-            **generation_options,
-        )
-
-    raise LLMConfigError(f"{prefix}Unsupported LLM provider: {provider!r}")
+def _role_prefix(config: _LMConfig) -> str:
+    return f"{config.role_label}: " if config.role_label else ""
 
 
-def _default_model(settings: Settings, provider: str) -> tuple[str | None, str]:
-    if provider == "openrouter":
-        return settings.openrouter_model, "OPENROUTER_MODEL"
-    if provider == "ollama":
-        return settings.ollama_model, "OLLAMA_MODEL"
-    if provider == "lmstudio":
-        return settings.lmstudio_model, "LMSTUDIO_MODEL"
-    raise LLMConfigError(f"Unsupported LLM provider: {provider!r}")
+def _required_model(config: _LMConfig, *, hint: str) -> str:
+    return _required(config.model, env_var=config.model_env_var, provider=config.provider, hint=hint)
+
+
+def _build_openrouter_lm(settings: Settings, config: _LMConfig) -> dspy.LM:
+    api_key = _secret_value(settings.openrouter_api_key)
+    if api_key is None:
+        prefix = _role_prefix(config)
+        raise LLMConfigError(f"{prefix}openrouter is selected but OPENROUTER_API_KEY is not set. Add your key from https://openrouter.ai/keys to .env.")
+    model = _without_prefix(
+        _required_model(config, hint="Set it to an OpenRouter model id such as 'anthropic/claude-sonnet-5.6'."),
+        "openrouter/",
+    )
+    return dspy.LM(
+        f"openrouter/{model}",
+        api_key=api_key,
+        model_type="chat",
+        **config.generation_options,
+    )
+
+
+def _build_ollama_lm(settings: Settings, config: _LMConfig) -> dspy.LM:
+    model = _without_prefix(
+        _required_model(config, hint="Set it to an installed Ollama model, e.g. 'qwen3:8b' (see `ollama list`)."),
+        "ollama/",
+    )
+    return dspy.LM(
+        f"ollama/{model}",
+        api_base=settings.ollama_base_url,
+        model_type="chat",
+        **config.generation_options,
+    )
+
+
+def _build_lmstudio_lm(settings: Settings, config: _LMConfig) -> dspy.LM:
+    model = _without_prefix(
+        _required_model(config, hint="Set it to the model id shown by LM Studio's local server (GET /v1/models)."),
+        "openai/",
+        "lmstudio/",
+    )
+    api_key = _secret_value(settings.lmstudio_api_key) or "lm-studio"
+    return dspy.LM(
+        f"openai/{model}",
+        api_base=settings.lmstudio_base_url,
+        api_key=api_key,
+        model_type="chat",
+        **config.generation_options,
+    )
+
+
+def _reasoning_suffix(reasoning_effort: str | None) -> str:
+    return f" reasoning={reasoning_effort}" if reasoning_effort is not None else ""
+
+
+def _describe_openrouter(settings: Settings, model: str | None, reasoning_effort: str | None) -> str:
+    key_status = "set" if _secret_value(settings.openrouter_api_key) else "missing"
+    return f"openrouter model={model}{_reasoning_suffix(reasoning_effort)} api_key={key_status}"
+
+
+def _describe_ollama(settings: Settings, model: str | None, reasoning_effort: str | None) -> str:
+    return f"ollama model={model or '<unset>'} base_url={settings.ollama_base_url}{_reasoning_suffix(reasoning_effort)}"
+
+
+def _describe_lmstudio(settings: Settings, model: str | None, reasoning_effort: str | None) -> str:
+    return f"lmstudio model={model or '<unset>'} base_url={settings.lmstudio_base_url}{_reasoning_suffix(reasoning_effort)}"
+
+
+@dataclass(frozen=True)
+class _ProviderSpec:
+    """Provider-specific default model, LM construction, and description."""
+
+    default_model_setting: str
+    default_model_env_var: str
+    build: Callable[[Settings, _LMConfig], dspy.LM]
+    describe: Callable[[Settings, str | None, str | None], str]
+
+    def default_model(self, settings: Settings) -> str | None:
+        value = getattr(settings, self.default_model_setting)
+        return value if isinstance(value, str) else None
+
+
+_PROVIDER_SPECS: dict[str, _ProviderSpec] = {
+    "openrouter": _ProviderSpec(
+        default_model_setting="openrouter_model",
+        default_model_env_var="OPENROUTER_MODEL",
+        build=_build_openrouter_lm,
+        describe=_describe_openrouter,
+    ),
+    "lmstudio": _ProviderSpec(
+        default_model_setting="lmstudio_model",
+        default_model_env_var="LMSTUDIO_MODEL",
+        build=_build_lmstudio_lm,
+        describe=_describe_lmstudio,
+    ),
+    "ollama": _ProviderSpec(
+        default_model_setting="ollama_model",
+        default_model_env_var="OLLAMA_MODEL",
+        build=_build_ollama_lm,
+        describe=_describe_ollama,
+    ),
+}
+
+
+def _provider_spec(provider: str, *, prefix: str = "") -> _ProviderSpec:
+    spec = _PROVIDER_SPECS.get(provider)
+    if spec is None:
+        raise LLMConfigError(f"{prefix}Unsupported LLM provider: {provider!r}")
+    return spec
+
+
+def _build_provider_lm(settings: Settings, config: _LMConfig) -> dspy.LM:
+    spec = _provider_spec(config.provider, prefix=_role_prefix(config))
+    return spec.build(settings, config)
 
 
 def build_lm(settings: Settings | None = None) -> dspy.LM:
@@ -163,87 +213,70 @@ def build_lm(settings: Settings | None = None) -> dspy.LM:
     """
     settings = settings or get_settings()
     provider = resolve_provider(settings)
-    model, model_env_var = _default_model(settings, provider)
-    return _build_provider_lm(
+    spec = _provider_spec(provider)
+    return spec.build(
         settings,
-        _LMRequest(
+        _LMConfig(
             provider=provider,
-            model=model,
-            model_env_var=model_env_var,
-            temperature=settings.llm_temperature,
-            max_tokens=settings.llm_max_tokens,
-            reasoning_effort=settings.llm_reasoning_effort,
+            model=spec.default_model(settings),
+            model_env_var=spec.default_model_env_var,
+            generation_options=_generation_options(
+                settings.llm_temperature,
+                settings.llm_max_tokens,
+                settings.llm_reasoning_effort,
+            ),
         ),
     )
 
 
-def _parse_role_temperature(value: float | str | None, *, label: str, env_var: str, default: float) -> float:
-    if value is None:
-        return default
-    if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return default
-        try:
-            parsed = float(stripped)
-        except ValueError as exc:
-            raise LLMConfigError(f"{label}: {env_var} must be a number.") from exc
-    else:
-        parsed = float(value)
-    if not math.isfinite(parsed):
-        raise LLMConfigError(f"{label}: {env_var} must be a finite number.")
-    if parsed < 0:
-        raise LLMConfigError(f"{label}: {env_var} must be 0 or greater.")
-    return parsed
+_T = TypeVar("_T")
 
 
-def _parse_role_max_tokens(value: int | str | None, *, label: str, env_var: str, default: int) -> int:
-    if value is None:
-        return default
-    if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return default
-        try:
-            parsed = int(stripped)
-        except ValueError as exc:
-            raise LLMConfigError(f"{label}: {env_var} must be a whole number.") from exc
-    else:
-        parsed = value
-    if parsed <= 0:
-        raise LLMConfigError(f"{label}: {env_var} must be greater than 0.")
-    return parsed
+def _parse_role_option(
+    parser: Callable[[object], _T | None],
+    value: object,
+    *,
+    label: str,
+    env_var: str,
+    default: _T,
+) -> _T:
+    try:
+        parsed = parser(value)
+    except RoleValueError as exc:
+        raise LLMConfigError(f"{label}: {env_var} {exc}") from exc
+    return default if parsed is None else parsed
 
 
-def _resolve_role_config(settings: Settings, role: LLMRole) -> _LMRequest:
-    if role not in _ROLE_ENV_PREFIX:
-        supported = ", ".join(_ROLE_ENV_PREFIX)
+def _resolve_role_config(settings: Settings, role: LLMRole) -> _LMConfig:
+    if role not in ROLE_LLM_SPECS:
+        supported = ", ".join(ROLE_LLM_SPECS)
         raise LLMConfigError(f"Unknown LLM role {role!r}. Expected one of: {supported}.")
-    env_prefix = _ROLE_ENV_PREFIX[role]
-    label = _ROLE_LABEL[role]
+    spec = ROLE_LLM_SPECS[role]
     configured = settings.role_llm(role)
 
     provider_value = configured.provider.strip() if isinstance(configured.provider, str) else ""
     provider = provider_value or settings.llm_provider
-    if provider not in _PROVIDERS:
-        supported = ", ".join(_PROVIDERS)
-        raise LLMConfigError(f"{label}: unsupported provider {provider!r}. Set {env_prefix}_PROVIDER to one of: {supported}.")
+    if provider not in _PROVIDER_SPECS:
+        supported = ", ".join(_PROVIDER_SPECS)
+        raise LLMConfigError(f"{spec.label}: unsupported provider {provider!r}. Set {spec.env_var('provider')} to one of: {supported}.")
 
     model = configured.model.strip() if isinstance(configured.model, str) else ""
-    model_env_var = f"{env_prefix}_MODEL"
+    model_env_var = spec.model_env_var
     if not model:
-        raise LLMConfigError(f"{label}: {model_env_var} is not set. Set it to the model id for the selected provider.")
+        raise LLMConfigError(f"{spec.label}: {model_env_var} is not set. Set it to the model id for the selected provider.")
 
-    temperature = _parse_role_temperature(
+    temperature = _parse_role_option(
+        parse_role_temperature,
         configured.temperature,
-        label=label,
-        env_var=f"{env_prefix}_TEMPERATURE",
+        label=spec.label,
+        env_var=spec.env_var("temperature"),
         default=settings.llm_temperature,
     )
-    max_tokens = _parse_role_max_tokens(
+    max_tokens = _parse_role_option(
+        parse_role_max_tokens,
         configured.max_tokens,
-        label=label,
-        env_var=f"{env_prefix}_MAX_TOKENS",
+        label=spec.label,
+        env_var=spec.env_var("max_tokens"),
         default=settings.llm_max_tokens,
     )
 
@@ -252,20 +285,18 @@ def _resolve_role_config(settings: Settings, role: LLMRole) -> _LMRequest:
         if reasoning_value not in _REASONING_EFFORTS:
             supported_reasoning = ", ".join(_REASONING_EFFORTS)
             raise LLMConfigError(
-                f"{label}: unsupported reasoning effort {reasoning_value!r}. Set {env_prefix}_REASONING_EFFORT to one of: {supported_reasoning}."
+                f"{spec.label}: unsupported reasoning effort {reasoning_value!r}. Set {spec.env_var('reasoning_effort')} to one of: {supported_reasoning}."
             )
         reasoning_effort: str | None = reasoning_value
     else:
         reasoning_effort = settings.llm_reasoning_effort
 
-    return _LMRequest(
+    return _LMConfig(
         provider=provider,
         model=model,
         model_env_var=model_env_var,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        reasoning_effort=reasoning_effort,
-        role_label=label,
+        generation_options=_generation_options(temperature, max_tokens, reasoning_effort),
+        role_label=spec.label,
     )
 
 
@@ -293,24 +324,16 @@ def describe_llm(settings: Settings | None = None, *, role: LLMRole | None = Non
     """Return a human-readable, secret-free summary of the selected LLM."""
     settings = settings or get_settings()
     if role is not None:
-        request = _resolve_role_config(settings, role)
-        provider = request.provider
-        model = request.model
-        reasoning_effort = request.reasoning_effort
+        config = _resolve_role_config(settings, role)
+        spec = _provider_spec(config.provider)
+        model = config.model
+        reasoning_effort = config.generation_options.get("reasoning_effort")
     else:
         provider = resolve_provider(settings)
+        spec = _PROVIDER_SPECS.get(provider)
+        if spec is None:
+            return str(provider)
+        model = spec.default_model(settings)
         reasoning_effort = settings.llm_reasoning_effort
-        try:
-            model, _ = _default_model(settings, provider)
-        except LLMConfigError:
-            model = None
 
-    reasoning = f" reasoning={reasoning_effort}" if reasoning_effort is not None else ""
-    if provider == "openrouter":
-        key_status = "set" if _secret_value(settings.openrouter_api_key) else "missing"
-        return f"openrouter model={model}{reasoning} api_key={key_status}"
-    if provider == "ollama":
-        return f"ollama model={model or '<unset>'} base_url={settings.ollama_base_url}{reasoning}"
-    if provider == "lmstudio":
-        return f"lmstudio model={model or '<unset>'} base_url={settings.lmstudio_base_url}{reasoning}"
-    return str(provider)
+    return spec.describe(settings, model, reasoning_effort)
