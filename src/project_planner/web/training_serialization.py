@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import Any, cast
+
+from pydantic import BaseModel, Field, model_validator
 
 from project_planner.training import (
+    Experiment,
+    ExperimentConfig,
     GradingDimensionResult,
     GradingResult,
     ProjectBoardItem,
@@ -13,6 +17,9 @@ from project_planner.training import (
     RubricVersion,
     Run,
     SamplingConfig,
+    SelectionConfig,
+    SelectionRun,
+    SplitConfig,
     TrainingExample,
     TriageDimensionResult,
     TriageItem,
@@ -21,16 +28,21 @@ from project_planner.training import (
 
 __all__ = [
     "CreateRubricVersionRequest",
+    "ExperimentRequest",
     "QualityProfileRequest",
     "RubricDimensionPayload",
     "SamplingConfigRequest",
+    "SelectionConfigRequest",
+    "SplitConfigRequest",
     "TriageItemRequest",
+    "serialize_experiment",
     "serialize_grading_dimension_result",
     "serialize_grading_result",
     "serialize_project_board_item",
     "serialize_quality_profile",
     "serialize_rubric_version",
     "serialize_run",
+    "serialize_selection_run",
     "serialize_training_example",
     "serialize_triage_dimension_result",
     "serialize_triage_result",
@@ -198,3 +210,127 @@ class SamplingConfigRequest(BaseModel):
             topics=tuple(self.topics),
             quality_profiles=tuple(profile.to_profile() for profile in self.quality_profiles),
         )
+
+
+class SelectionConfigRequest(BaseModel):
+    """Payload for configuring a **Selection Strategy** run."""
+
+    tolerance: float = 1.0
+    max_per_cell: int | None = None
+    max_per_item_type: int | None = None
+    max_per_quality_band: int | None = None
+    max_total: int | None = None
+    seed: int = 0
+    balance: bool = True
+    exclude_format_failures: bool = True
+    item_types: list[str] | None = None
+    quality_bands: list[str] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unwrap_criteria(cls, data: object) -> object:
+        if isinstance(data, dict) and "criteria" in data and isinstance(data["criteria"], dict):
+            merged = dict(data)
+            criteria = merged.pop("criteria")
+            merged.update(criteria)
+            return merged
+        return data
+
+    def to_config(self) -> SelectionConfig:
+        return SelectionConfig(
+            tolerance=self.tolerance,
+            max_per_cell=self.max_per_cell,
+            max_per_item_type=self.max_per_item_type,
+            max_per_quality_band=self.max_per_quality_band,
+            max_total=self.max_total,
+            seed=self.seed,
+            balance=self.balance,
+            exclude_format_failures=self.exclude_format_failures,
+            item_types=self.item_types,
+            quality_bands=self.quality_bands,
+        )
+
+
+class SplitConfigRequest(BaseModel):
+    """Payload for configuring an **Experiment** split."""
+
+    train_ratio: float = 0.7
+    validation_ratio: float = 0.15
+    test_ratio: float = 0.15
+    stratify_by: list[str] = Field(default_factory=lambda: ["item_type", "quality_band"])
+
+    def to_config(self) -> SplitConfig:
+        return SplitConfig(
+            train_ratio=self.train_ratio,
+            validation_ratio=self.validation_ratio,
+            test_ratio=self.test_ratio,
+            stratify_by=self.stratify_by,
+        )
+
+
+class ExperimentRequest(BaseModel):
+    """Payload for creating an **Experiment**."""
+
+    name: str | None = None
+    selection: SelectionConfigRequest | None = None
+    selection_config: SelectionConfigRequest | None = None
+    split: SplitConfigRequest | None = None
+    split_config: SplitConfigRequest | None = None
+    seed: int = 0
+    optimizer_settings: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_config_aliases(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(cast("dict[str, object]", data))
+        if "selection" not in normalized and "selection_config" in normalized:
+            normalized["selection"] = normalized["selection_config"]
+        if "split" not in normalized and "split_config" in normalized:
+            normalized["split"] = normalized["split_config"]
+        if "optimizer_settings" not in normalized and isinstance(normalized.get("optimizer"), dict):
+            normalized["optimizer_settings"] = normalized["optimizer"]
+        return normalized
+
+    def to_config(self) -> ExperimentConfig:
+        selection = self.selection or self.selection_config or SelectionConfigRequest()
+        split = self.split or self.split_config or SplitConfigRequest()
+        return ExperimentConfig(
+            name=self.name,
+            selection=selection.to_config(),
+            split=split.to_config(),
+            seed=self.seed,
+            optimizer_settings=self.optimizer_settings,
+        )
+
+
+def serialize_selection_run(selection_run: SelectionRun) -> dict[str, object]:
+    """Serialize a persisted selection run for the training web API."""
+    return {
+        "id": selection_run.id,
+        "strategy": selection_run.strategy,
+        "criteria": dict(selection_run.criteria),
+        "seed": selection_run.seed,
+        "considered_item_ids": list(selection_run.considered_item_ids),
+        "selected_item_ids": list(selection_run.selected_item_ids),
+        "created_at": selection_run.created_at.isoformat(),
+    }
+
+
+def serialize_experiment(experiment: Experiment) -> dict[str, object]:
+    """Serialize an immutable **Experiment** with its resolved split membership."""
+    return {
+        "id": experiment.id,
+        "name": experiment.name,
+        "selection_run_id": experiment.selection_run_id,
+        "selection_criteria": dict(experiment.selection_criteria),
+        "split_criteria": dict(experiment.split_criteria),
+        "seed": experiment.seed,
+        "optimizer_settings": dict(experiment.optimizer_settings),
+        "train_item_ids": list(experiment.train_item_ids),
+        "validation_item_ids": list(experiment.validation_item_ids),
+        "test_item_ids": list(experiment.test_item_ids),
+        "metrics": dict(experiment.metrics),
+        "created_at": experiment.created_at.isoformat(),
+    }

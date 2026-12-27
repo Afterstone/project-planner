@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 __all__ = [
+    "ExperimentNotFoundError",
+    "ExperimentValidationError",
     "GenerationValidationError",
     "GradingValidationError",
     "NoActiveRubricVersionError",
     "RubricValidationError",
     "RubricVersionNotFoundError",
     "RunNotFoundError",
+    "SelectionRunNotFoundError",
+    "SelectionValidationError",
     "TrainingError",
     "TriageResultNotFoundError",
     "TriageValidationError",
@@ -27,8 +31,24 @@ class GradingValidationError(TrainingError):
     """Raised when Grading results or Dataset filters are invalid."""
 
 
+class SelectionValidationError(TrainingError):
+    """Raised when Selection Strategy criteria are invalid."""
+
+
+class ExperimentValidationError(TrainingError):
+    """Raised when Experiment configuration or split criteria are invalid."""
+
+
 class RunNotFoundError(TrainingError):
     """Raised when a persisted **Run** is requested but does not exist."""
+
+
+class SelectionRunNotFoundError(TrainingError):
+    """Raised when a persisted selection run is requested but does not exist."""
+
+
+class ExperimentNotFoundError(TrainingError):
+    """Raised when an **Experiment** is requested but does not exist."""
 
 
 class RubricValidationError(TrainingError):

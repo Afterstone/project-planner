@@ -27,6 +27,7 @@ __all__ = [
     "GRADING_RUN_KIND",
     "MAX_SCORE",
     "MIN_SCORE",
+    "Experiment",
     "GradingDimensionResult",
     "GradingEvaluation",
     "GradingResult",
@@ -38,6 +39,7 @@ __all__ = [
     "RubricVersion",
     "Run",
     "RunStatus",
+    "SelectionRun",
     "TrainingExample",
     "TriageDimensionResult",
     "TriageEvaluation",
@@ -596,6 +598,85 @@ class TrainingExample:
         """Return whether the grade differs from the requested target by more than ``tolerance``."""
         delta = self.target_grade_delta
         return None if delta is None else abs(delta) > tolerance
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionRun:
+    """Persisted result of one **Selection Strategy** run over the shared **Dataset**."""
+
+    id: int
+    strategy: str
+    criteria: Mapping[str, Any]
+    seed: int
+    considered_item_ids: tuple[int, ...]
+    selected_item_ids: tuple[int, ...]
+    created_at: datetime
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "criteria", MappingProxyType(dict(self.criteria)))
+        object.__setattr__(self, "considered_item_ids", tuple(self.considered_item_ids))
+        object.__setattr__(self, "selected_item_ids", tuple(self.selected_item_ids))
+
+    @property
+    def config(self) -> Mapping[str, Any]:
+        """Return the recorded selection criteria under the configuration alias."""
+        return self.criteria
+
+
+@dataclass(frozen=True, slots=True)
+class Experiment:
+    """Immutable **Experiment** with resolved selection criteria and split membership."""
+
+    id: int
+    name: str | None
+    selection_run_id: int | None
+    selection_criteria: Mapping[str, Any]
+    split_criteria: Mapping[str, Any]
+    seed: int
+    optimizer_settings: Mapping[str, Any]
+    train_item_ids: tuple[int, ...]
+    validation_item_ids: tuple[int, ...]
+    test_item_ids: tuple[int, ...]
+    metrics: Mapping[str, Any]
+    created_at: datetime
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "selection_criteria", MappingProxyType(dict(self.selection_criteria)))
+        object.__setattr__(self, "split_criteria", MappingProxyType(dict(self.split_criteria)))
+        object.__setattr__(self, "optimizer_settings", MappingProxyType(dict(self.optimizer_settings)))
+        object.__setattr__(self, "train_item_ids", tuple(self.train_item_ids))
+        object.__setattr__(self, "validation_item_ids", tuple(self.validation_item_ids))
+        object.__setattr__(self, "test_item_ids", tuple(self.test_item_ids))
+        object.__setattr__(self, "metrics", MappingProxyType(dict(self.metrics)))
+
+    @property
+    def train_ids(self) -> tuple[int, ...]:
+        """Alias for the resolved train item IDs."""
+        return self.train_item_ids
+
+    @property
+    def validation_ids(self) -> tuple[int, ...]:
+        """Alias for the resolved validation item IDs."""
+        return self.validation_item_ids
+
+    @property
+    def test_ids(self) -> tuple[int, ...]:
+        """Alias for the resolved test item IDs."""
+        return self.test_item_ids
+
+    @property
+    def all_item_ids(self) -> tuple[int, ...]:
+        """Return all resolved item IDs across the three splits."""
+        return self.train_item_ids + self.validation_item_ids + self.test_item_ids
+
+    @property
+    def split_signature(self) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
+        """Return a canonical representation of the resolved split membership."""
+        return (self.train_item_ids, self.validation_item_ids, self.test_item_ids)
+
+    def has_same_split(self, other: Experiment) -> bool:
+        """Return whether two **Experiments** resolve the exact same split membership."""
+        return self.split_signature == other.split_signature
 
 
 def utc_now() -> datetime:

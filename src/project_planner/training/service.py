@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, cast
 
 from sqlalchemy import select
@@ -16,24 +16,35 @@ from project_planner.judge_rules import JudgeRuleSet, load_rule_set
 from project_planner.llm import LLMConfigError
 from project_planner.llm_response import LLMResponseError
 from project_planner.training.db import (
+    ExperimentRow,
     GradingDimensionResultRow,
     GradingResultRow,
     ProjectBoardItemRow,
     RubricDimensionRow,
     RubricVersionRow,
     RunRow,
+    SelectionRunRow,
     TrainingDatabase,
     TriageDimensionResultRow,
     TriageResultRow,
 )
 from project_planner.training.errors import (
+    ExperimentNotFoundError,
+    ExperimentValidationError,
     GenerationValidationError,
     GradingValidationError,
     NoActiveRubricVersionError,
     RubricValidationError,
     RubricVersionNotFoundError,
     RunNotFoundError,
+    SelectionRunNotFoundError,
+    SelectionValidationError,
     TriageResultNotFoundError,
+)
+from project_planner.training.experiment import (
+    ExperimentConfig,
+    SplitConfig,
+    resolve_split,
 )
 from project_planner.training.generator import GenerationRequest, SyntheticItemContent, SyntheticItemGenerator
 from project_planner.training.grading import Grader
@@ -42,6 +53,7 @@ from project_planner.training.models import (
     DEFAULT_TARGET_GRADE_TOLERANCE,
     GENERATION_RUN_KIND,
     GRADING_RUN_KIND,
+    Experiment,
     GradingDimensionResult,
     GradingEvaluation,
     GradingResult,
@@ -53,6 +65,7 @@ from project_planner.training.models import (
     RubricVersion,
     Run,
     RunStatus,
+    SelectionRun,
     TrainingExample,
     TriageDimensionResult,
     TriageEvaluation,
@@ -66,6 +79,12 @@ from project_planner.training.models import (
 )
 from project_planner.training.rubric_model import RubricDeriver
 from project_planner.training.sampling import GenerationTarget, SamplingConfig, SamplingStrategy, StratifiedSamplingStrategy
+from project_planner.training.selection import (
+    SelectionConfig,
+    SelectionResult,
+    SelectionStrategy,
+    StratifiedSelectionStrategy,
+)
 from project_planner.training.triager import Triager
 
 __all__ = ["TrainingService"]
@@ -83,6 +102,8 @@ _GRADING_RUN_ID = cast(Any, GradingResultRow.grading_run_id)
 _GRADING_DIMENSIONS = cast(Any, GradingResultRow.dimensions)
 _RUN_ID = cast(Any, RunRow.id)
 _RUN_KIND = cast(Any, RunRow.kind)
+_SELECTION_RUN_ID = cast(Any, SelectionRunRow.id)
+_EXPERIMENT_ID = cast(Any, ExperimentRow.id)
 _ITEM_ID = cast(Any, ProjectBoardItemRow.id)
 _ITEM_TYPE = cast(Any, ProjectBoardItemRow.item_type)
 _ITEM_RUN_ID = cast(Any, ProjectBoardItemRow.generation_run_id)
@@ -140,6 +161,35 @@ def _grading_from_row(row: GradingResultRow) -> GradingResult:
         grading_run_id=row.grading_run_id,
         dimensions=dimensions,
         format_adherence=row.format_adherence,
+        created_at=row.created_at,
+    )
+
+
+def _selection_run_from_row(row: SelectionRunRow) -> SelectionRun:
+    return SelectionRun(
+        id=_persisted_id(row.id, label="selection run"),
+        strategy=row.strategy,
+        criteria=dict(row.criteria),
+        seed=row.seed,
+        considered_item_ids=tuple(row.considered_item_ids),
+        selected_item_ids=tuple(row.selected_item_ids),
+        created_at=row.created_at,
+    )
+
+
+def _experiment_from_row(row: ExperimentRow) -> Experiment:
+    return Experiment(
+        id=_persisted_id(row.id, label="Experiment"),
+        name=row.name,
+        selection_run_id=row.selection_run_id,
+        selection_criteria=dict(row.selection_criteria),
+        split_criteria=dict(row.split_criteria),
+        seed=row.seed,
+        optimizer_settings=dict(row.optimizer_settings),
+        train_item_ids=tuple(row.train_item_ids),
+        validation_item_ids=tuple(row.validation_item_ids),
+        test_item_ids=tuple(row.test_item_ids),
+        metrics=dict(row.metrics),
         created_at=row.created_at,
     )
 
@@ -244,6 +294,7 @@ class TrainingService:
         generator: SyntheticItemGenerator | None = None,
         grader: Grader | None = None,
         sampling_strategy: SamplingStrategy | None = None,
+        selection_strategy: SelectionStrategy | None = None,
     ) -> None:
         self._database = TrainingDatabase(database_url)
         self._rubric_deriver = rubric_deriver
@@ -252,6 +303,7 @@ class TrainingService:
         self._generator: SyntheticItemGenerator = generator or _UnconfiguredGenerator()
         self._grader: Grader = grader or _UnconfiguredGrader()
         self._sampling_strategy: SamplingStrategy = sampling_strategy or StratifiedSamplingStrategy()
+        self._selection_strategy: SelectionStrategy = selection_strategy or StratifiedSelectionStrategy()
 
     def close(self) -> None:
         """Release database connections held by the service."""
@@ -545,6 +597,159 @@ class TrainingService:
         except ValueError as exc:
             expected = ", ".join(band.value for band in QualityBand)
             raise GradingValidationError(f"Unknown quality band {quality_band!r}. Expected one of: {expected}.") from exc
+
+    def run_selection(self, config: SelectionConfig | None = None) -> SelectionRun:
+        """Run the configured **Selection Strategy** over the shared **Dataset** and persist it."""
+        resolved = SelectionConfig() if config is None else config
+        if not isinstance(resolved, SelectionConfig):
+            raise SelectionValidationError("Selection criteria must be a SelectionConfig.")
+        examples = self.list_dataset(tolerance=resolved.tolerance)
+        _, selection_run = self._execute_selection(resolved, examples)
+        return selection_run
+
+    def get_selection_run(self, selection_run_id: int) -> SelectionRun:
+        """Return one persisted selection run by id."""
+        with self._database.session() as session:
+            row = session.scalars(select(SelectionRunRow).where(_SELECTION_RUN_ID == selection_run_id)).first()
+            if row is None:
+                raise SelectionRunNotFoundError(f"Selection run {selection_run_id} does not exist.")
+            return _selection_run_from_row(row)
+
+    def list_selection_runs(self) -> tuple[SelectionRun, ...]:
+        """Return every persisted selection run ordered from oldest to newest."""
+        with self._database.session() as session:
+            rows = session.scalars(select(SelectionRunRow).order_by(_SELECTION_RUN_ID)).all()
+            return tuple(_selection_run_from_row(row) for row in rows)
+
+    def list_selection_run_examples(self, selection_run_id: int) -> tuple[TrainingExample, ...]:
+        """Return the selected **Training Examples** for one persisted selection run."""
+        selection_run = self.get_selection_run(selection_run_id)
+        selected_ids = set(selection_run.selected_item_ids)
+        return tuple(example for example in self.list_dataset() if example.item.id in selected_ids)
+
+    def create_experiment(  # noqa: PLR0913 - supports config object or explicit criteria overrides
+        self,
+        config: ExperimentConfig | None = None,
+        *,
+        name: str | None = None,
+        selection: SelectionConfig | None = None,
+        selection_config: SelectionConfig | None = None,
+        split: SplitConfig | None = None,
+        split_config: SplitConfig | None = None,
+        seed: int | None = None,
+        optimizer_settings: Mapping[str, Any] | None = None,
+    ) -> Experiment:
+        """Dynamically select from the **Dataset**, resolve a split, and persist an **Experiment**."""
+        overrides_given = any(value is not None for value in (name, selection, selection_config, split, split_config, seed, optimizer_settings))
+        if config is not None:
+            if overrides_given:
+                raise ExperimentValidationError("Pass either an ExperimentConfig or explicit Experiment settings, not both.")
+            resolved = config
+        else:
+            resolved = ExperimentConfig(
+                name=name,
+                selection=selection_config or selection or SelectionConfig(),
+                split=split_config or split or SplitConfig(),
+                seed=0 if seed is None else seed,
+                optimizer_settings={} if optimizer_settings is None else optimizer_settings,
+            )
+        if not isinstance(resolved, ExperimentConfig):
+            raise ExperimentValidationError("Experiment settings must be an ExperimentConfig.")
+        examples = self.list_dataset(tolerance=resolved.selection.tolerance)
+        result, selection_run = self._execute_selection(resolved.selection, examples)
+        by_id = {example.item.id: example for example in examples}
+        selected_examples = tuple(by_id[item_id] for item_id in result.selected_item_ids if item_id in by_id)
+        resolved_split = resolve_split(selected_examples, resolved.split, resolved.seed)
+        with self._database.session() as session:
+            row = ExperimentRow(
+                name=resolved.name,
+                selection_run_id=selection_run.id,
+                selection_criteria=dict(selection_run.criteria),
+                split_criteria=resolved.split.to_dict(),
+                seed=resolved.seed,
+                optimizer_settings=dict(resolved.optimizer_settings),
+                train_item_ids=list(resolved_split.train_item_ids),
+                validation_item_ids=list(resolved_split.validation_item_ids),
+                test_item_ids=list(resolved_split.test_item_ids),
+                metrics={},
+                created_at=utc_now(),
+            )
+            session.add(row)
+            session.flush()
+            experiment_id = _persisted_id(row.id, label="Experiment")
+            session.commit()
+        return self.get_experiment(experiment_id)
+
+    def get_experiment(self, experiment_id: int) -> Experiment:
+        """Return one persisted **Experiment** by id."""
+        with self._database.session() as session:
+            row = session.scalars(select(ExperimentRow).where(_EXPERIMENT_ID == experiment_id)).first()
+            if row is None:
+                raise ExperimentNotFoundError(f"Experiment {experiment_id} does not exist.")
+            return _experiment_from_row(row)
+
+    def list_experiments(self) -> tuple[Experiment, ...]:
+        """Return every persisted **Experiment** ordered from oldest to newest."""
+        with self._database.session() as session:
+            rows = session.scalars(select(ExperimentRow).order_by(_EXPERIMENT_ID)).all()
+            return tuple(_experiment_from_row(row) for row in rows)
+
+    def list_experiment_examples(self, experiment_id: int) -> tuple[TrainingExample, ...]:
+        """Return the selected **Training Examples** used by one **Experiment**."""
+        experiment = self.get_experiment(experiment_id)
+        selected_ids = set(experiment.all_item_ids)
+        return tuple(example for example in self.list_dataset() if example.item.id in selected_ids)
+
+    def are_experiments_comparable(self, first_id: int, second_id: int) -> bool:
+        """Return whether two **Experiments** use the exact same resolved split membership."""
+        return self.get_experiment(first_id).has_same_split(self.get_experiment(second_id))
+
+    def _execute_selection(
+        self,
+        config: SelectionConfig,
+        examples: Sequence[TrainingExample],
+    ) -> tuple[SelectionResult, SelectionRun]:
+        strategy_name = getattr(self._selection_strategy, "name", type(self._selection_strategy).__name__)
+        raw_result = self._selection_strategy.select(examples, config)
+        result = self._coerce_selection_result(raw_result, examples)
+        criteria: dict[str, Any] = {"strategy": strategy_name, **config.to_dict()}
+        with self._database.session() as session:
+            row = SelectionRunRow(
+                strategy=strategy_name,
+                criteria=criteria,
+                seed=config.seed,
+                considered_item_ids=list(result.considered_item_ids),
+                selected_item_ids=list(result.selected_item_ids),
+                created_at=utc_now(),
+            )
+            session.add(row)
+            session.flush()
+            run_id = _persisted_id(row.id, label="selection run")
+            session.commit()
+        return result, self.get_selection_run(run_id)
+
+    @staticmethod
+    def _coerce_selection_result(raw: object, examples: Sequence[TrainingExample]) -> SelectionResult:
+        if isinstance(raw, SelectionResult):
+            return raw
+        selected_examples = getattr(raw, "selected_examples", None)
+        if selected_examples is not None:
+            chosen = tuple(cast("Sequence[TrainingExample]", selected_examples))
+            considered = tuple(getattr(raw, "considered_item_ids", sorted({example.item.id for example in examples})))
+            selected_ids = tuple(getattr(raw, "selected_item_ids", sorted(example.item.id for example in chosen)))
+            return SelectionResult(
+                selected_examples=chosen,
+                considered_item_ids=tuple(considered),
+                selected_item_ids=tuple(selected_ids),
+            )
+        if isinstance(raw, Sequence) and not isinstance(raw, str | bytes):
+            chosen_sequence = tuple(cast("Sequence[TrainingExample]", raw))
+            return SelectionResult(
+                selected_examples=chosen_sequence,
+                considered_item_ids=tuple(sorted({example.item.id for example in examples})),
+                selected_item_ids=tuple(sorted(example.item.id for example in chosen_sequence)),
+            )
+        raise SelectionValidationError(f"Selection Strategy returned an invalid result: {type(raw).__name__}.")
 
     def _execute_grading_run(self, run_id: int, item_ids: Sequence[int]) -> None:
         try:
