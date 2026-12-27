@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -18,7 +20,81 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = PROJECT_ROOT / ".env"
 
 
-class RoleLLMSettings(BaseModel):
+@dataclass(frozen=True)
+class RoleLLMSpec:
+    """Static metadata for a named LLM role."""
+
+    env_prefix: str
+    label: str
+
+    def env_var(self, option: str) -> str:
+        return f"{self.env_prefix}_{option.upper()}"
+
+    @property
+    def model_env_var(self) -> str:
+        return self.env_var("model")
+
+    def setting_name(self, role: LLMRole, option: str) -> str:
+        return f"llm_{role}_{option}"
+
+
+ROLE_LLM_SPECS: dict[LLMRole, RoleLLMSpec] = {
+    "strong": RoleLLMSpec(env_prefix="LLM_STRONG", label="Strong LLM role"),
+    "triager": RoleLLMSpec(env_prefix="LLM_TRIAGER", label="Triager LLM role"),
+}
+
+
+class RoleValueError(ValueError):
+    """Raised when a role-specific LLM option value is invalid."""
+
+
+def parse_role_temperature(value: object) -> float | None:
+    """Parse and validate a role temperature, returning ``None`` when unset."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        try:
+            parsed = float(stripped)
+        except ValueError as exc:
+            raise RoleValueError("must be a number.") from exc
+    elif isinstance(value, int | float):
+        parsed = float(value)
+    else:
+        raise RoleValueError("must be a number.")
+    if not math.isfinite(parsed):
+        raise RoleValueError("must be a finite number.")
+    if parsed < 0:
+        raise RoleValueError("must be 0 or greater.")
+    return parsed
+
+
+def parse_role_max_tokens(value: object) -> int | None:
+    """Parse and validate role max tokens, returning ``None`` when unset."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        try:
+            parsed = int(stripped)
+        except ValueError as exc:
+            raise RoleValueError("must be a whole number.") from exc
+    elif isinstance(value, int) and not isinstance(value, bool):
+        parsed = value
+    elif isinstance(value, float) and value.is_integer():
+        parsed = int(value)
+    else:
+        raise RoleValueError("must be a whole number.")
+    if parsed <= 0:
+        raise RoleValueError("must be greater than 0.")
+    return parsed
+
+
+class RoleLLMOverrides(BaseModel):
     """Raw role-specific LLM overrides before role validation.
 
     String unions keep malformed ``.env`` values from failing whole-app settings validation;
@@ -30,6 +106,9 @@ class RoleLLMSettings(BaseModel):
     temperature: float | str | None = None
     max_tokens: int | str | None = None
     reasoning_effort: str | None = None
+
+
+ROLE_LLM_OPTIONS: tuple[str, ...] = tuple(RoleLLMOverrides.model_fields)
 
 
 class Settings(BaseSettings):
@@ -100,51 +179,28 @@ class Settings(BaseSettings):
     llm_triager_max_tokens: int | str | None = None
     llm_triager_reasoning_effort: str | None = None
 
-    def role_llm(self, role: LLMRole) -> RoleLLMSettings:
+    def role_llm(self, role: LLMRole) -> RoleLLMOverrides:
         """Return the raw LLM overrides configured for ``role``."""
-        if role == "strong":
-            return RoleLLMSettings(
-                provider=self.llm_strong_provider,
-                model=self.llm_strong_model,
-                temperature=self.llm_strong_temperature,
-                max_tokens=self.llm_strong_max_tokens,
-                reasoning_effort=self.llm_strong_reasoning_effort,
-            )
-        if role == "triager":
-            return RoleLLMSettings(
-                provider=self.llm_triager_provider,
-                model=self.llm_triager_model,
-                temperature=self.llm_triager_temperature,
-                max_tokens=self.llm_triager_max_tokens,
-                reasoning_effort=self.llm_triager_reasoning_effort,
-            )
-        raise ValueError(f"Unknown LLM role: {role!r}")
+        if role not in ROLE_LLM_SPECS:
+            raise ValueError(f"Unknown LLM role: {role!r}")
+        spec = ROLE_LLM_SPECS[role]
+        return RoleLLMOverrides.model_validate({option: getattr(self, spec.setting_name(role, option)) for option in ROLE_LLM_OPTIONS})
 
     @field_validator("llm_strong_temperature", "llm_triager_temperature", mode="before")
     @classmethod
     def _parse_role_temperature(cls, value: object) -> object:
-        if isinstance(value, str):
-            stripped = value.strip()
-            if not stripped:
-                return None
-            try:
-                return float(stripped)
-            except ValueError:
-                return value
-        return value
+        try:
+            return parse_role_temperature(value)
+        except RoleValueError:
+            return value
 
     @field_validator("llm_strong_max_tokens", "llm_triager_max_tokens", mode="before")
     @classmethod
     def _parse_role_max_tokens(cls, value: object) -> object:
-        if isinstance(value, str):
-            stripped = value.strip()
-            if not stripped:
-                return None
-            try:
-                return int(stripped)
-            except ValueError:
-                return value
-        return value
+        try:
+            return parse_role_max_tokens(value)
+        except RoleValueError:
+            return value
 
     @field_validator("environment", mode="before")
     @classmethod

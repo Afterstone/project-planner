@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 
+import pytest
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
@@ -15,23 +17,53 @@ from project_planner.web.conventions import (
     sse_event,
     sse_response,
 )
+from project_planner.web.serialization import ErrorRule
 
 
-def _test_app(*, fallback_code: str = "request_failed") -> FastAPI:
+class _RubricVersionNotFoundError(Exception):
+    """A domain error owned by a hypothetical new route namespace."""
+
+
+_NEW_NAMESPACE_ERROR_MAPPING = (
+    ErrorRule(
+        (_RubricVersionNotFoundError,),
+        status_code=404,
+        code="rubric_version_not_found",
+        message="The requested rubric version does not exist.",
+        hint="Open a rubric version from the training page.",
+    ),
+)
+
+
+def _test_app() -> FastAPI:
     app = FastAPI()
     install_error_handlers(app)
 
-    @app.post("/actions", dependencies=[Depends(cross_origin_guard(message="Actions must come from the dashboard."))])
+    @app.post("/actions", dependencies=[Depends(cross_origin_guard())])
     def action() -> dict[str, bool]:
         return {"ok": True}
 
     @app.get("/failure")
     def failure() -> dict[str, bool]:
-        return call_backend(lambda: _raise(LLMConfigError("LLM_TRIAGER_MODEL is not set.")), fallback_code=fallback_code)
+        return call_backend(lambda: _raise(LLMConfigError("LLM_TRIAGER_MODEL is not set.")))
 
     @app.get("/unexpected")
     def unexpected() -> dict[str, bool]:
-        return call_backend(lambda: _raise(RuntimeError("provider down")), fallback_code=fallback_code)
+        return call_backend(lambda: _raise(RuntimeError("provider down")))
+
+    @app.get("/namespace-mapped")
+    def namespace_mapped() -> dict[str, bool]:
+        return call_backend(
+            lambda: _raise(_RubricVersionNotFoundError("internal id 42")),
+            error_mapping=_NEW_NAMESPACE_ERROR_MAPPING,
+        )
+
+    @app.get("/namespace-unexpected")
+    def namespace_unexpected() -> dict[str, bool]:
+        return call_backend(
+            lambda: _raise(RuntimeError("artifact store offline")),
+            error_mapping=_NEW_NAMESPACE_ERROR_MAPPING,
+        )
 
     @app.get("/events")
     def events() -> object:
@@ -56,7 +88,13 @@ def test_cross_origin_guard_allows_same_origin_and_rejects_cross_site_requests()
     assert direct_navigation.status_code == 200
     assert direct.status_code == 200
     assert cross_site.status_code == 403
-    assert cross_site.json() == {"error": {"code": "cross_origin", "message": "Actions must come from the dashboard.", "hint": ""}}
+    assert cross_site.json() == {
+        "error": {
+            "code": "cross_origin",
+            "message": "Review actions must be started from the project-planner page.",
+            "hint": "",
+        }
+    }
 
 
 def test_call_backend_maps_known_and_unexpected_errors_to_readable_envelopes() -> None:
@@ -68,7 +106,49 @@ def test_call_backend_maps_known_and_unexpected_errors_to_readable_envelopes() -
     assert known.status_code == 503
     assert known.json() == {"error": {"code": "llm_config", "message": "LLM_TRIAGER_MODEL is not set.", "hint": ""}}
     assert unexpected.status_code == 502
-    assert unexpected.json() == {"error": {"code": "request_failed", "message": "RuntimeError: provider down", "hint": ""}}
+    assert unexpected.json() == {"error": {"code": "review_failed", "message": "RuntimeError: provider down", "hint": ""}}
+
+
+def test_new_namespace_maps_its_own_domain_error_through_extension_seam() -> None:
+    response = TestClient(_test_app()).get("/namespace-mapped")
+
+    assert response.status_code == 404
+    assert response.json() == {
+        "error": {
+            "code": "rubric_version_not_found",
+            "message": "The requested rubric version does not exist.",
+            "hint": "Open a rubric version from the training page.",
+        }
+    }
+
+
+def test_new_namespace_keeps_fallback_envelope_for_unhandled_error() -> None:
+    response = TestClient(_test_app()).get("/namespace-unexpected")
+
+    assert response.status_code == 502
+    assert response.json() == {
+        "error": {
+            "code": "review_failed",
+            "message": "RuntimeError: artifact store offline",
+            "hint": "",
+        }
+    }
+
+
+def test_new_namespace_mapped_errors_are_not_logged_as_unexpected(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.ERROR, logger="project_planner.web.conventions")
+
+    client = TestClient(_test_app())
+    mapped = client.get("/namespace-mapped")
+    unexpected = client.get("/namespace-unexpected")
+
+    assert mapped.status_code == 404
+    assert unexpected.status_code == 502
+    records = [record for record in caplog.records if record.name == "project_planner.web.conventions"]
+    assert len(records) == 1
+    assert records[0].getMessage() == "Unexpected backend error in the web API"
+    assert records[0].exc_info is not None
+    assert records[0].exc_info[0] is RuntimeError
 
 
 def test_install_error_handlers_keeps_json_envelope_for_http_errors() -> None:

@@ -232,6 +232,12 @@ training vertical builds independent clients with `build_role_lm("strong")` and
 while provider, generation options, credentials, and base URLs default to the shared settings
 above and can be overridden per role via the `LLM_STRONG_*` and `LLM_TRIAGER_*` variables.
 
+`describe_llm()` summarizes the shared configuration, and `describe_llm(role=...)` summarizes a
+role without validating or requiring that role to be fully configured: an unset role model renders
+as `<unset>`, missing API keys as `api_key=missing`, an unsupported role provider as its raw name,
+and an unknown role as a readable message. Descriptions never include secrets; building a role
+client with `build_role_lm()` remains strict and reports configuration errors.
+
 ## Command line
 
 The CLI is built with [Click](https://click.palletsprojects.com/) (`src/project_planner/cli.py`) and exposes four
