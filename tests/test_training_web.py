@@ -651,7 +651,9 @@ def test_generation_run_event_stream_reports_missing_run_and_stream_errors() -> 
     stream_failed = client.get("/api/generation/runs/1/events")
 
     assert stream_failed.status_code == 200
-    assert _sse_events(stream_failed.text) == [("failed", {"error": {"code": "training_failed", "message": "RuntimeError: database disconnected", "hint": ""}})]
+    assert _sse_events(stream_failed.text) == [
+        ("stream_failed", {"error": {"code": "training_failed", "message": "RuntimeError: database disconnected", "hint": ""}})
+    ]
 
 
 def test_generation_routes_reject_cross_site_event_stream_and_map_errors() -> None:

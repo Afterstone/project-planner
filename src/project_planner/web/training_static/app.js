@@ -549,13 +549,6 @@ function subscribeToRun(runId) {
     } catch {
       return;
     }
-    if (data && data.error) {
-      finished = true;
-      closeEventSource();
-      const error = data.error;
-      showError(new ApiError(error.message || "Generation Run stream failed.", error.hint, error.code, 0));
-      return;
-    }
     if (!data || typeof data.status !== "string") return;
     upsertRun(data);
     state.latestRunId = data.id;
@@ -568,9 +561,23 @@ function subscribeToRun(runId) {
     }
   };
 
+  const handleStreamFailure = (event) => {
+    let data;
+    try {
+      data = JSON.parse(event.data);
+    } catch {
+      data = null;
+    }
+    finished = true;
+    closeEventSource();
+    const error = (data && data.error) || {};
+    showError(new ApiError(error.message || "Generation Run stream failed.", error.hint, error.code, 0));
+  };
+
   source.addEventListener("progress", handleEvent);
   source.addEventListener("done", handleEvent);
   source.addEventListener("failed", handleEvent);
+  source.addEventListener("stream_failed", handleStreamFailure);
   source.onerror = () => {
     if (finished || state.eventSource !== source) return;
     closeEventSource();

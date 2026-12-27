@@ -139,13 +139,15 @@ def test_generation_run_persists_progress_items_and_provenance(tmp_path: Path) -
     items = service.list_generated_items(run_id=run.id)
     assert len(items) == 3
     assert [item.item_type for item in items] == [ItemType.USER_STORY, ItemType.BUG, ItemType.USER_STORY]
-    assert [item.target_profile.aggregate_target for item in items] == [2.0, 5.0, 8.0]
+    assert [item.target_profile.aggregate_target for item in items] == [2.0, 5.5, 8.0]
     assert all(item.rubric_version_id == rubric.id for item in items)
     assert all(item.provenance is Provenance.SYNTHETIC for item in items)
     assert all(item.run_id == run.id for item in items)
-    assert all(
-        item.target_profile.target_scores == {"Clarity": item.target_profile.aggregate_target, "Scope": item.target_profile.aggregate_target} for item in items
-    )
+    assert [item.target_profile.target_scores for item in items] == [
+        {"Clarity": 2, "Scope": 2},
+        {"Clarity": 5, "Scope": 6},
+        {"Clarity": 8, "Scope": 8},
+    ]
     assert all(item.provenance_metadata["generator_model"] == "strong-model-v2" for item in items)
     first_context = items[0].provenance_metadata["sampling_context"]
     assert first_context == {

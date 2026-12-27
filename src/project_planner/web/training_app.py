@@ -107,7 +107,7 @@ def _run_event_stream(service: TrainingService, run_id: int) -> Iterator[str]:
         if not isinstance(exc, expected_error_types(TRAINING_ERROR_RULES)):
             _LOGGER.exception("Unexpected error while streaming Run %s progress", run_id)
         _, body = error_payload(exc, error_mapping=TRAINING_ERROR_RULES, fallback_code=TRAINING_FALLBACK_ERROR_CODE)
-        yield sse_event("failed", body)
+        yield sse_event("stream_failed", body)
 
 
 def _register_rubric_routes(app: FastAPI, factory: ServiceFactory) -> None:

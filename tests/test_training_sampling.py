@@ -88,19 +88,58 @@ def test_stratified_strategy_balances_item_type_mix_and_topics_across_counts() -
     assert [target.item_type for target in targets].count(ItemType.BUG) == 2
     assert [target.item_type for target in targets if target.item_type not in {ItemType.USER_STORY, ItemType.BUG}] == []
     assert [target.topic for target in targets] == ["authentication", "billing", "authentication", "billing", "authentication", "billing"]
+    user_story_aggregates = {target.quality_profile.aggregate_target for target in targets if target.item_type is ItemType.USER_STORY}
+    bug_aggregates = {target.quality_profile.aggregate_target for target in targets if target.item_type is ItemType.BUG}
+    assert len(user_story_aggregates) == 4
+    assert len(bug_aggregates) == 2
+    assert max(user_story_aggregates | bug_aggregates) == 10.0
+
+
+def test_stratified_strategy_spreads_profiles_for_one_item_type_with_more_targets_than_profiles() -> None:
+    targets = StratifiedSamplingStrategy().sample(
+        rubric=_rubric(),
+        config=SamplingConfig(count=12, item_type_mix=((ItemType.ISSUE, 1),), topics=("planning",)),
+    )
+
+    assert len(targets) == 12
+    frequencies: dict[float, int] = {}
+    for target in targets:
+        aggregate = target.quality_profile.aggregate_target
+        frequencies[aggregate] = frequencies.get(aggregate, 0) + 1
+    assert sorted(frequencies) == [1.0, 3.5, 4.5, 7.5, 10.0]
+    assert max(frequencies.values()) - min(frequencies.values()) <= 1
 
 
 def test_stratified_strategy_spreads_quality_profiles_across_the_score_range() -> None:
-    config = SamplingConfig(count=4, item_type_mix=tuple((item_type, 1) for item_type in ItemType), topics=("planning",))
+    config = SamplingConfig(count=5, item_type_mix=tuple((item_type, 1) for item_type in ItemType), topics=("planning",))
 
     targets = StratifiedSamplingStrategy().sample(rubric=_rubric(), config=config)
 
-    assert sorted({target.quality_profile.aggregate_target for target in targets}) == [1.0, 4.0, 7.0, 10.0]
-    assert all(
-        target.quality_profile.target_scores == {"Clarity": target.quality_profile.aggregate_target, "Scope": target.quality_profile.aggregate_target}
-        for target in targets
+    assert [target.quality_profile.aggregate_target for target in targets] == [1.0, 3.5, 4.5, 7.5, 10.0]
+    assert [target.quality_profile.target_scores for target in targets] == [
+        {"Clarity": 1, "Scope": 1},
+        {"Clarity": 3, "Scope": 4},
+        {"Clarity": 5, "Scope": 4},
+        {"Clarity": 7, "Scope": 8},
+        {"Clarity": 10, "Scope": 10},
+    ]
+    assert {target.item_type for target in targets} == set(ItemType)
+
+
+def test_stratified_strategy_rotates_quality_profiles_across_repeated_item_types() -> None:
+    targets = StratifiedSamplingStrategy().sample(
+        rubric=_rubric(),
+        config=SamplingConfig(count=10, item_type_mix=tuple((item_type, 1) for item_type in ItemType), topics=("planning",)),
     )
-    assert {target.item_type for target in targets} == {ItemType.USER_STORY, ItemType.BUG, ItemType.INCIDENT, ItemType.CHANGE_REQUEST}
+
+    aggregates_by_type: dict[ItemType, list[float]] = {}
+    for target in targets:
+        aggregates_by_type.setdefault(target.item_type, []).append(target.quality_profile.aggregate_target)
+
+    assert set(aggregates_by_type) == set(ItemType)
+    assert all(len(values) == 2 for values in aggregates_by_type.values())
+    assert all(len(set(values)) == 2 for values in aggregates_by_type.values())
+    assert sorted({aggregate for values in aggregates_by_type.values() for aggregate in values}) == [1.0, 3.5, 4.5, 7.5, 10.0]
 
 
 def test_stratified_strategy_honors_custom_score_range_and_single_target_uses_midpoint() -> None:
@@ -117,7 +156,12 @@ def test_stratified_strategy_honors_custom_score_range_and_single_target_uses_mi
     )
 
     assert [target.quality_profile.aggregate_target for target in single] == [6.0]
-    assert [target.quality_profile.aggregate_target for target in ranged] == [4.0, 6.0, 8.0]
+    assert [target.quality_profile.aggregate_target for target in ranged] == [4.0, 6.5, 8.0]
+    assert [target.quality_profile.target_scores for target in ranged] == [
+        {"Clarity": 4, "Scope": 4},
+        {"Clarity": 6, "Scope": 7},
+        {"Clarity": 8, "Scope": 8},
+    ]
 
 
 def test_sampling_config_metadata_is_json_friendly() -> None:

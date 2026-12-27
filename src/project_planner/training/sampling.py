@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from math import gcd
 from typing import Protocol, cast
 
 from project_planner.training.errors import GenerationValidationError
@@ -133,8 +134,8 @@ def _allocate_item_types(mix: tuple[tuple[ItemType, int], ...], count: int) -> d
     return base
 
 
-def _interleave_item_types(mix: tuple[tuple[ItemType, int], ...], count: int) -> list[ItemType]:
-    remaining = _allocate_item_types(mix, count)
+def _interleave_item_types(mix: tuple[tuple[ItemType, int], ...], allocation: dict[ItemType, int], count: int) -> list[ItemType]:
+    remaining = dict(allocation)
     sequence: list[ItemType] = []
     while len(sequence) < count:
         for item_type, _ in mix:
@@ -151,6 +152,59 @@ def _stratified_scores(count: int, score_range: tuple[int, int]) -> list[int]:
     return [low + (index * (high - low)) // (count - 1) for index in range(count)]
 
 
+def _quality_profile(
+    dimension_names: tuple[str, ...],
+    base_score: int,
+    profile_index: int,
+    profile_count: int,
+    score_range: tuple[int, int],
+) -> QualityProfile:
+    low, high = score_range
+    is_endpoint = profile_count == 1 or profile_index in (0, profile_count - 1)
+    scores: list[tuple[str, int]] = []
+    for dimension_index, dimension_name in enumerate(dimension_names):
+        score = base_score
+        if not is_endpoint and dimension_index > 0:
+            delta = 1 if (profile_index + dimension_index) % 2 == 0 else -1
+            score = max(low, min(high, base_score + delta))
+        scores.append((dimension_name, score))
+    return QualityProfile(tuple(scores))
+
+
+def _profile_step(profile_count: int) -> int:
+    for step in range(2, profile_count):
+        if gcd(step, profile_count) == 1:
+            return step
+    return 1
+
+
+def _assign_profiles_by_type(
+    mix: tuple[tuple[ItemType, int], ...],
+    allocation: dict[ItemType, int],
+    count: int,
+    profile_count: int,
+) -> dict[ItemType, list[int]]:
+    active_types = [item_type for item_type, _ in mix if allocation[item_type] > 0]
+    column_totals = [count // profile_count + (1 if profile_index < count % profile_count else 0) for profile_index in range(profile_count)]
+    remaining = list(column_totals)
+    step = _profile_step(profile_count)
+    assigned: dict[ItemType, list[int]] = {}
+    for type_index, item_type in enumerate(active_types):
+        type_count = allocation[item_type]
+        offset = (type_index * profile_count) // len(active_types)
+        order = [(offset + step_index * step) % profile_count for step_index in range(profile_count)]
+        chosen: list[int] = []
+        while len(chosen) < type_count:
+            for profile_index in order:
+                if len(chosen) == type_count:
+                    break
+                if remaining[profile_index] > 0:
+                    chosen.append(profile_index)
+                    remaining[profile_index] -= 1
+        assigned[item_type] = sorted(chosen)
+    return assigned
+
+
 class StratifiedSamplingStrategy:
     """Balance targets across **Item Type** mix, topics, and **Quality Profile** levels."""
 
@@ -159,11 +213,25 @@ class StratifiedSamplingStrategy:
     def sample(self, *, rubric: RubricVersion, config: SamplingConfig) -> tuple[GenerationTarget, ...]:
         """Return deterministic targets spread across the configured space."""
         dimension_names = tuple(dimension.name for dimension in rubric.dimensions)
-        item_types = _interleave_item_types(config.item_type_mix, config.count)
-        scores = _stratified_scores(config.count, config.score_range)
+        allocation = _allocate_item_types(config.item_type_mix, config.count)
+        item_types = _interleave_item_types(config.item_type_mix, allocation, config.count)
+        low, high = config.score_range
+        profile_count = min(config.count, 5, high - low + 1)
+        base_scores = _stratified_scores(profile_count, config.score_range)
+        profiles_by_type = _assign_profiles_by_type(config.item_type_mix, allocation, config.count, profile_count)
+        seen: dict[ItemType, int] = dict.fromkeys(profiles_by_type, 0)
         targets: list[GenerationTarget] = []
-        for index, (item_type, score) in enumerate(zip(item_types, scores, strict=True)):
-            profile = QualityProfile.from_mapping({name: score for name in dimension_names})
+        for index, item_type in enumerate(item_types):
+            occurrence = seen[item_type]
+            seen[item_type] = occurrence + 1
+            profile_index = profiles_by_type[item_type][occurrence]
+            profile = _quality_profile(
+                dimension_names=dimension_names,
+                base_score=base_scores[profile_index],
+                profile_index=profile_index,
+                profile_count=profile_count,
+                score_range=config.score_range,
+            )
             targets.append(
                 GenerationTarget(
                     quality_profile=profile,

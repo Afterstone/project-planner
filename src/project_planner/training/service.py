@@ -288,11 +288,11 @@ class TrainingService:
     ) -> None:
         try:
             self._update_run(run_id, status=RunStatus.RUNNING, started_at=utc_now())
-            self._notify_run(run_id)
+            self._notify_run_change()
             for target in targets:
                 draft = generator.generate(target=target, rubric=rubric)
                 self._persist_generated_item(run_id, rubric, target, draft)
-                self._notify_run(run_id)
+                self._notify_run_change()
             self._update_run(run_id, status=RunStatus.COMPLETED, completed_at=utc_now())
         except Exception as exc:
             _LOGGER.warning("Generation Run %s failed: %s", run_id, exc)
@@ -301,7 +301,7 @@ class TrainingService:
             except Exception:
                 _LOGGER.exception("Could not persist failure for generation Run %s", run_id)
         finally:
-            self._notify_run(run_id)
+            self._notify_run_change()
 
     def _persist_generated_item(
         self,
@@ -363,7 +363,7 @@ class TrainingService:
             session.commit()
             return _run_from_row(row)
 
-    def _notify_run(self, _run_id: int) -> None:
+    def _notify_run_change(self) -> None:
         with self._run_condition:
             self._run_condition.notify_all()
 
