@@ -3,65 +3,122 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Training · Rubric · project-planner</title>
+    <title>Training · project-planner</title>
     <link rel="stylesheet" href="./static/styles.css" />
   </head>
   <body>
     <header class="topbar">
       <div>
         <p class="eyebrow">Synthetic training</p>
-        <h1>Rubric</h1>
+        <h1>Training workbench</h1>
       </div>
       <nav class="tabs" aria-label="Training views">
-        <span class="tab active" aria-current="page">Rubric</span>
+        <button class="tab active" type="button" data-view="rubric" aria-current="page" data-keep-enabled="true">Rubric</button>
+        <button class="tab" type="button" data-view="triage" data-keep-enabled="true">Triage</button>
       </nav>
     </header>
 
     <main class="layout">
-      <section class="panel toolbar-panel" aria-labelledby="rubric-actions-heading">
-        <div>
-          <h2 id="rubric-actions-heading">Rubric Versions</h2>
-          <p class="muted">Regenerate from the current judge rules with the strong model, or edit the active Rubric Version as a new immutable version.</p>
-        </div>
-        <div class="actions">
-          <button id="derive-button" class="primary" type="button">Regenerate from judge rules</button>
-          <button id="edit-button" type="button">Edit as new version</button>
-        </div>
-      </section>
-
       <div id="alert" class="alert" role="alert" hidden></div>
 
-      <section class="panel" aria-labelledby="active-heading">
-        <div class="section-head">
-          <h2 id="active-heading">Active Rubric Version</h2>
-          <span id="active-badge" class="badge">None</span>
-        </div>
-        <div id="active-rubric" class="rubric-content">
-          <p class="muted">No active Rubric Version yet. Regenerate one from the judge rules to begin.</p>
-        </div>
-      </section>
-
-      <section id="editor-section" class="panel" aria-labelledby="editor-heading" hidden>
-        <div class="section-head">
+      <div id="rubric-view" class="view">
+        <section class="panel toolbar-panel" aria-labelledby="rubric-actions-heading">
           <div>
-            <h2 id="editor-heading">Edit Rubric Version</h2>
-            <p class="muted">Saving creates a new immutable Rubric Version; older versions stay unchanged.</p>
+            <h2 id="rubric-actions-heading">Rubric Versions</h2>
+            <p class="muted">Regenerate from the current judge rules with the strong model, or edit the active Rubric Version as a new immutable version.</p>
           </div>
           <div class="actions">
-            <button id="add-dimension-button" type="button">Add dimension</button>
-            <button id="save-version-button" class="primary" type="button">Save as new version</button>
-            <button id="cancel-edit-button" type="button">Cancel</button>
+            <button id="derive-button" class="primary" type="button">Regenerate from judge rules</button>
+            <button id="edit-button" type="button">Edit as new version</button>
           </div>
-        </div>
-        <div id="editor-dimensions" class="editor-dimensions"></div>
-      </section>
+        </section>
 
-      <section class="panel" aria-labelledby="versions-heading">
-        <div class="section-head">
-          <h2 id="versions-heading">Version history</h2>
-        </div>
-        <div id="versions-list" class="versions-list"></div>
-      </section>
+        <section class="panel" aria-labelledby="active-heading">
+          <div class="section-head">
+            <h2 id="active-heading">Active Rubric Version</h2>
+            <span id="active-badge" class="badge">None</span>
+          </div>
+          <div id="active-rubric" class="rubric-content">
+            <p class="muted">No active Rubric Version yet. Regenerate one from the judge rules to begin.</p>
+          </div>
+        </section>
+
+        <section id="editor-section" class="panel" aria-labelledby="editor-heading" hidden>
+          <div class="section-head">
+            <div>
+              <h2 id="editor-heading">Edit Rubric Version</h2>
+              <p class="muted">Saving creates a new immutable Rubric Version; older versions stay unchanged.</p>
+            </div>
+            <div class="actions">
+              <button id="add-dimension-button" type="button">Add dimension</button>
+              <button id="save-version-button" class="primary" type="button">Save as new version</button>
+              <button id="cancel-edit-button" type="button">Cancel</button>
+            </div>
+          </div>
+          <div id="editor-dimensions" class="editor-dimensions"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="versions-heading">
+          <div class="section-head">
+            <h2 id="versions-heading">Version history</h2>
+          </div>
+          <div id="versions-list" class="versions-list"></div>
+        </section>
+      </div>
+
+      <div id="triage-view" class="view" hidden>
+        <section class="panel toolbar-panel" aria-labelledby="triage-heading">
+          <div>
+            <h2 id="triage-heading">Triage workbench</h2>
+            <p class="muted">Evaluate a Project Board Item against the active Rubric Version with the baseline Triager program.</p>
+          </div>
+          <span id="triage-rubric-badge" class="badge">No active Rubric Version</span>
+        </section>
+
+        <section class="panel" aria-labelledby="triage-form-heading">
+          <h2 id="triage-form-heading">Project Board Item</h2>
+          <form id="triage-form" class="triage-form">
+            <label>
+              Title
+              <input id="triage-title" name="title" type="text" required />
+            </label>
+            <label>
+              Description
+              <textarea id="triage-description" name="description" rows="5" required></textarea>
+            </label>
+            <label>
+              Item Type
+              <input id="triage-item-type" name="item_type" type="text" list="item-type-options" value="user_story" required />
+              <datalist id="item-type-options">
+                <option value="user_story"></option>
+                <option value="bug"></option>
+                <option value="incident"></option>
+                <option value="change_request"></option>
+                <option value="issue"></option>
+              </datalist>
+            </label>
+            <div class="actions">
+              <button id="triage-submit-button" class="primary" type="submit">Run Triage</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel" aria-labelledby="triage-result-heading">
+          <div class="section-head">
+            <h2 id="triage-result-heading">Triage result</h2>
+          </div>
+          <div id="triage-result" class="triage-result">
+            <p class="muted">Submit an item to see its Triage result.</p>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="triage-history-heading">
+          <div class="section-head">
+            <h2 id="triage-history-heading">Triage history</h2>
+          </div>
+          <div id="triage-history" class="versions-list"></div>
+        </section>
+      </div>
     </main>
 
     <script src="./static/app.js" defer></script>

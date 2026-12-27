@@ -21,6 +21,8 @@ __all__ = [
     "RubricDimensionRow",
     "RubricVersionRow",
     "TrainingDatabase",
+    "TriageDimensionResultRow",
+    "TriageResultRow",
     "alembic_config",
     "upgrade_database",
 ]
@@ -108,6 +110,49 @@ class ProjectBoardItemRow(SQLModel, table=True):
     provenance_metadata: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     rubric_version_id: int | None = Field(default=None, foreign_key="rubric_versions.id", index=True)
     created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
+
+
+class TriageResultRow(SQLModel, table=True):
+    """Persisted **Triage** result referencing its **Rubric Version** and artifact."""
+
+    __tablename__ = "triage_results"
+
+    id: int | None = Field(default=None, primary_key=True)
+    title: str
+    description: str
+    item_type: str
+    rubric_version_id: int = Field(foreign_key="rubric_versions.id", index=True)
+    artifact_ref: str
+    format_adherence: bool | None = Field(default=None)
+    created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
+    dimensions: Mapped[list[TriageDimensionResultRow]] = Relationship(
+        sa_relationship=relationship(
+            "TriageDimensionResultRow",
+            back_populates="triage_result",
+            cascade="all, delete-orphan",
+            order_by="TriageDimensionResultRow.position",
+        )
+    )
+
+
+class TriageDimensionResultRow(SQLModel, table=True):
+    """Persisted per-dimension score and feedback for one **Triage** result."""
+
+    __tablename__ = "triage_dimension_results"
+    __table_args__ = (
+        UniqueConstraint("triage_result_id", "position", name="uq_triage_dimension_results_result_position"),
+        UniqueConstraint("triage_result_id", "name", name="uq_triage_dimension_results_result_name"),
+        CheckConstraint("position >= 0", name="ck_triage_dimension_results_non_negative_position"),
+        CheckConstraint("score >= 1 AND score <= 10", name="ck_triage_dimension_results_score_range"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    triage_result_id: int = Field(foreign_key="triage_results.id", index=True, ondelete="CASCADE")
+    position: int = Field(default=0)
+    name: str
+    score: int
+    feedback: str
+    triage_result: Mapped[TriageResultRow | None] = Relationship(sa_relationship=relationship("TriageResultRow", back_populates="dimensions"))
 
 
 def _enable_sqlite_foreign_keys(dbapi_connection: _DbapiConnection, _connection_record: object) -> None:

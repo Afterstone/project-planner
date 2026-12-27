@@ -5,11 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from rubric_dimension_helpers import dimension
 
 from project_planner.config import Settings
 from project_planner.judge_rules import RuleFileError
 from project_planner.llm import LLMConfigError
-from project_planner.training import TrainingAssembly
+from project_planner.training import TrainingAssembly, TriageItem
 
 
 def _settings(tmp_path: Path, **overrides: object) -> Settings:
@@ -53,4 +54,17 @@ def test_assembly_uses_configured_rules_file_and_reports_missing_file_on_derive(
         service.derive_rubric()
 
     assert service.list_rubric_versions() == ()
+    service.close()
+
+
+def test_assembly_wires_triager_role_and_reports_missing_triager_model_without_persisting(tmp_path: Path) -> None:
+    assembly = TrainingAssembly(_settings(tmp_path))
+    service = assembly.service()
+    created = service.create_rubric_version((dimension("Clarity"),))
+    service.activate_rubric_version(created.id)
+
+    with pytest.raises(LLMConfigError, match="LLM_TRIAGER_MODEL is not set"):
+        service.triage_item(TriageItem(title="Add login", description="Users need to log in.", item_type="issue"))
+
+    assert service.list_triage_results() == ()
     service.close()
