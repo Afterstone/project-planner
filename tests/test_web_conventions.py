@@ -35,28 +35,27 @@ _NEW_NAMESPACE_ERROR_MAPPING = (
 )
 
 
-def _test_app(*, fallback_code: str = "request_failed") -> FastAPI:
+def _test_app() -> FastAPI:
     app = FastAPI()
     install_error_handlers(app)
 
-    @app.post("/actions", dependencies=[Depends(cross_origin_guard(message="Actions must come from the dashboard."))])
+    @app.post("/actions", dependencies=[Depends(cross_origin_guard())])
     def action() -> dict[str, bool]:
         return {"ok": True}
 
     @app.get("/failure")
     def failure() -> dict[str, bool]:
-        return call_backend(lambda: _raise(LLMConfigError("LLM_TRIAGER_MODEL is not set.")), fallback_code=fallback_code)
+        return call_backend(lambda: _raise(LLMConfigError("LLM_TRIAGER_MODEL is not set.")))
 
     @app.get("/unexpected")
     def unexpected() -> dict[str, bool]:
-        return call_backend(lambda: _raise(RuntimeError("provider down")), fallback_code=fallback_code)
+        return call_backend(lambda: _raise(RuntimeError("provider down")))
 
     @app.get("/namespace-mapped")
     def namespace_mapped() -> dict[str, bool]:
         return call_backend(
             lambda: _raise(_RubricVersionNotFoundError("internal id 42")),
             error_mapping=_NEW_NAMESPACE_ERROR_MAPPING,
-            fallback_code=fallback_code,
         )
 
     @app.get("/namespace-unexpected")
@@ -64,7 +63,6 @@ def _test_app(*, fallback_code: str = "request_failed") -> FastAPI:
         return call_backend(
             lambda: _raise(RuntimeError("artifact store offline")),
             error_mapping=_NEW_NAMESPACE_ERROR_MAPPING,
-            fallback_code=fallback_code,
         )
 
     @app.get("/events")
@@ -90,7 +88,13 @@ def test_cross_origin_guard_allows_same_origin_and_rejects_cross_site_requests()
     assert direct_navigation.status_code == 200
     assert direct.status_code == 200
     assert cross_site.status_code == 403
-    assert cross_site.json() == {"error": {"code": "cross_origin", "message": "Actions must come from the dashboard.", "hint": ""}}
+    assert cross_site.json() == {
+        "error": {
+            "code": "cross_origin",
+            "message": "Review actions must be started from the project-planner page.",
+            "hint": "",
+        }
+    }
 
 
 def test_call_backend_maps_known_and_unexpected_errors_to_readable_envelopes() -> None:
@@ -102,7 +106,7 @@ def test_call_backend_maps_known_and_unexpected_errors_to_readable_envelopes() -
     assert known.status_code == 503
     assert known.json() == {"error": {"code": "llm_config", "message": "LLM_TRIAGER_MODEL is not set.", "hint": ""}}
     assert unexpected.status_code == 502
-    assert unexpected.json() == {"error": {"code": "request_failed", "message": "RuntimeError: provider down", "hint": ""}}
+    assert unexpected.json() == {"error": {"code": "review_failed", "message": "RuntimeError: provider down", "hint": ""}}
 
 
 def test_new_namespace_maps_its_own_domain_error_through_extension_seam() -> None:
@@ -124,7 +128,7 @@ def test_new_namespace_keeps_fallback_envelope_for_unhandled_error() -> None:
     assert response.status_code == 502
     assert response.json() == {
         "error": {
-            "code": "request_failed",
+            "code": "review_failed",
             "message": "RuntimeError: artifact store offline",
             "hint": "",
         }

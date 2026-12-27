@@ -134,18 +134,14 @@ DASHBOARD_ERROR_RULES: tuple[ErrorRule, ...] = (
     ErrorRule((LLMConfigError,), _HTTP_SERVICE_UNAVAILABLE, "llm_config"),
     ErrorRule((LLMResponseError, RefinementError), _HTTP_BAD_GATEWAY, "llm_error"),
 )
-EXPECTED_BACKEND_ERRORS: tuple[type[Exception], ...] = (
-    GitHubError,
-    JudgeRulesError,
-    LLMConfigError,
-    LLMResponseError,
-    RefinementError,
-)
 
 
 def expected_error_types(error_mapping: Sequence[ErrorRule]) -> tuple[type[Exception], ...]:
     """Return every exception type handled by an error mapping, in rule order."""
     return tuple(error_type for rule in error_mapping for error_type in rule.error_types)
+
+
+EXPECTED_BACKEND_ERRORS: tuple[type[Exception], ...] = expected_error_types(DASHBOARD_ERROR_RULES)
 
 
 def _mapped_error_payload(exc: Exception, error_mapping: Sequence[ErrorRule]) -> tuple[int, dict[str, object]] | None:
@@ -158,7 +154,6 @@ def _mapped_error_payload(exc: Exception, error_mapping: Sequence[ErrorRule]) ->
 def error_payload(
     exc: Exception,
     *,
-    fallback_code: str = "review_failed",
     error_mapping: Sequence[ErrorRule] = DASHBOARD_ERROR_RULES,
 ) -> tuple[int, dict[str, object]]:
     """Return the HTTP status and JSON body describing an error raised by a backend call.
@@ -166,11 +161,11 @@ def error_payload(
     Known domain errors map to specific codes and statuses through ``error_mapping``. A route
     namespace passes its own :class:`ErrorRule` sequence without editing the dashboard mapping;
     the dashboard keeps using :data:`DASHBOARD_ERROR_RULES` by default. Anything not matched by
-    the mapping is reported under ``fallback_code`` (``review_failed`` by default), which keeps
-    unexpected provider errors (for example an LLM authentication failure) readable in the
-    browser instead of collapsing into a bare 500 response.
+    the mapping is reported as ``review_failed``, which keeps unexpected provider errors (for
+    example an LLM authentication failure) readable in the browser instead of collapsing into a
+    bare 500 response.
     """
     known = _mapped_error_payload(exc, error_mapping)
     if known is not None:
         return known
-    return _HTTP_BAD_GATEWAY, error_body(fallback_code, f"{type(exc).__name__}: {exc}")
+    return _HTTP_BAD_GATEWAY, error_body("review_failed", f"{type(exc).__name__}: {exc}")

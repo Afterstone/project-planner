@@ -19,8 +19,6 @@ AppEnvironment = Literal["development", "production"]
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = PROJECT_ROOT / ".env"
 
-ROLE_LLM_OPTIONS: tuple[str, ...] = ("provider", "model", "temperature", "max_tokens", "reasoning_effort")
-
 
 @dataclass(frozen=True)
 class RoleLLMSpec:
@@ -36,7 +34,7 @@ class RoleLLMSpec:
     def model_env_var(self) -> str:
         return self.env_var("model")
 
-    def setting_name(self, role: str, option: str) -> str:
+    def setting_name(self, role: LLMRole, option: str) -> str:
         return f"llm_{role}_{option}"
 
 
@@ -108,6 +106,9 @@ class RoleLLMOverrides(BaseModel):
     temperature: float | str | None = None
     max_tokens: int | str | None = None
     reasoning_effort: str | None = None
+
+
+ROLE_LLM_OPTIONS: tuple[str, ...] = tuple(RoleLLMOverrides.model_fields)
 
 
 class Settings(BaseSettings):

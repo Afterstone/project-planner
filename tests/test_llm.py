@@ -571,6 +571,69 @@ def test_describe_role_llm_is_tolerant_of_unconfigured_roles(role: LLMRole) -> N
 @pytest.mark.parametrize(
     ("role", "model_field", "model"),
     [
+        ("strong", "llm_strong_model", "qwen3:32b"),
+        ("triager", "llm_triager_model", "qwen3:8b"),
+    ],
+)
+def test_describe_role_llm_reports_configured_ollama(role: LLMRole, model_field: str, model: str) -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key=None,
+        llm_strong_provider="ollama",
+        llm_triager_provider="ollama",
+        ollama_base_url="http://localhost:11435/v1",
+        **{model_field: model},
+    )
+
+    assert describe_llm(settings, role=role) == f"ollama model={model} base_url=http://localhost:11435/v1"
+
+
+@pytest.mark.parametrize("role", ["strong", "triager"])
+def test_describe_role_llm_reports_unconfigured_ollama_with_base_url(role: LLMRole) -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        llm_strong_provider="ollama",
+        llm_triager_provider="ollama",
+        ollama_base_url="http://localhost:11435/v1",
+    )
+
+    assert describe_llm(settings, role=role) == "ollama model=<unset> base_url=http://localhost:11435/v1"
+
+
+@pytest.mark.parametrize(
+    ("role", "model_field", "model"),
+    [
+        ("strong", "llm_strong_model", "qwen/qwen3-8b"),
+        ("triager", "llm_triager_model", "qwen/qwen3-4b"),
+    ],
+)
+def test_describe_role_llm_reports_configured_lmstudio(role: LLMRole, model_field: str, model: str) -> None:
+    settings = _settings(
+        llm_provider="ollama",
+        llm_strong_provider="lmstudio",
+        llm_triager_provider="lmstudio",
+        lmstudio_base_url="http://localhost:1235/v1",
+        **{model_field: model},
+    )
+
+    assert describe_llm(settings, role=role) == f"lmstudio model={model} base_url=http://localhost:1235/v1"
+
+
+@pytest.mark.parametrize("role", ["strong", "triager"])
+def test_describe_role_llm_reports_unconfigured_lmstudio_with_base_url(role: LLMRole) -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        llm_strong_provider="lmstudio",
+        llm_triager_provider="lmstudio",
+        lmstudio_base_url="http://localhost:1235/v1",
+    )
+
+    assert describe_llm(settings, role=role) == "lmstudio model=<unset> base_url=http://localhost:1235/v1"
+
+
+@pytest.mark.parametrize(
+    ("role", "model_field", "model"),
+    [
         ("strong", "llm_strong_model", "google/gemini-3.8-flash"),
         ("triager", "llm_triager_model", "deepseek/deepseek-v4.1-flash"),
     ],

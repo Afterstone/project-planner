@@ -14,6 +14,7 @@ from project_planner.config import (
     LLMProvider,
     LLMRole,
     ReasoningEffort,
+    RoleLLMOverrides,
     RoleValueError,
     Settings,
     get_settings,
@@ -84,6 +85,14 @@ class _LMConfig:
     role_label: str | None = None
 
 
+@dataclass(frozen=True)
+class _LMDescription:
+    """Resolved model and reasoning values for a secret-free provider description."""
+
+    model: str | None
+    reasoning_effort: str | None
+
+
 def _role_prefix(config: _LMConfig) -> str:
     return f"{config.role_label}: " if config.role_label else ""
 
@@ -142,18 +151,18 @@ def _reasoning_suffix(reasoning_effort: str | None) -> str:
     return f" reasoning={reasoning_effort}" if reasoning_effort is not None else ""
 
 
-def _describe_openrouter(settings: Settings, model: str | None, reasoning_effort: str | None) -> str:
+def _describe_openrouter(settings: Settings, description: _LMDescription) -> str:
     key_status = "set" if _secret_value(settings.openrouter_api_key) else "missing"
-    shown_model = model if model is not None else "<unset>"
-    return f"openrouter model={shown_model}{_reasoning_suffix(reasoning_effort)} api_key={key_status}"
+    shown_model = description.model if description.model is not None else "<unset>"
+    return f"openrouter model={shown_model}{_reasoning_suffix(description.reasoning_effort)} api_key={key_status}"
 
 
-def _describe_ollama(settings: Settings, model: str | None, reasoning_effort: str | None) -> str:
-    return f"ollama model={model or '<unset>'} base_url={settings.ollama_base_url}{_reasoning_suffix(reasoning_effort)}"
+def _describe_ollama(settings: Settings, description: _LMDescription) -> str:
+    return f"ollama model={description.model or '<unset>'} base_url={settings.ollama_base_url}{_reasoning_suffix(description.reasoning_effort)}"
 
 
-def _describe_lmstudio(settings: Settings, model: str | None, reasoning_effort: str | None) -> str:
-    return f"lmstudio model={model or '<unset>'} base_url={settings.lmstudio_base_url}{_reasoning_suffix(reasoning_effort)}"
+def _describe_lmstudio(settings: Settings, description: _LMDescription) -> str:
+    return f"lmstudio model={description.model or '<unset>'} base_url={settings.lmstudio_base_url}{_reasoning_suffix(description.reasoning_effort)}"
 
 
 @dataclass(frozen=True)
@@ -163,7 +172,7 @@ class _ProviderSpec:
     default_model_setting: str
     default_model_env_var: str
     build: Callable[[Settings, _LMConfig], dspy.LM]
-    describe: Callable[[Settings, str | None, str | None], str]
+    describe: Callable[[Settings, _LMDescription], str]
 
     def default_model(self, settings: Settings) -> str | None:
         value = getattr(settings, self.default_model_setting)
@@ -215,7 +224,7 @@ def build_lm(settings: Settings | None = None) -> dspy.LM:
     settings = settings or get_settings()
     provider = resolve_provider(settings)
     spec = _provider_spec(provider)
-    return spec.build(
+    return _build_provider_lm(
         settings,
         _LMConfig(
             provider=provider,
@@ -248,22 +257,44 @@ def _parse_role_option(
     return default if parsed is None else parsed
 
 
+@dataclass(frozen=True)
+class _RoleOverrides:
+    """Stripped string overrides shared by strict construction and tolerant description."""
+
+    provider: str | None
+    model: str | None
+    reasoning_effort: str | None
+
+
+def _normalized_role_overrides(configured: RoleLLMOverrides) -> _RoleOverrides:
+    def clean(value: str | None) -> str | None:
+        if not isinstance(value, str):
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+    return _RoleOverrides(
+        provider=clean(configured.provider),
+        model=clean(configured.model),
+        reasoning_effort=clean(configured.reasoning_effort),
+    )
+
+
 def _resolve_role_config(settings: Settings, role: LLMRole) -> _LMConfig:
     if role not in ROLE_LLM_SPECS:
         supported = ", ".join(ROLE_LLM_SPECS)
         raise LLMConfigError(f"Unknown LLM role {role!r}. Expected one of: {supported}.")
     spec = ROLE_LLM_SPECS[role]
     configured = settings.role_llm(role)
+    overrides = _normalized_role_overrides(configured)
 
-    provider_value = configured.provider.strip() if isinstance(configured.provider, str) else ""
-    provider = provider_value or settings.llm_provider
+    provider = overrides.provider or settings.llm_provider
     if provider not in _PROVIDER_SPECS:
         supported = ", ".join(_PROVIDER_SPECS)
         raise LLMConfigError(f"{spec.label}: unsupported provider {provider!r}. Set {spec.env_var('provider')} to one of: {supported}.")
 
-    model = configured.model.strip() if isinstance(configured.model, str) else ""
     model_env_var = spec.model_env_var
-    if not model:
+    if overrides.model is None:
         raise LLMConfigError(f"{spec.label}: {model_env_var} is not set. Set it to the model id for the selected provider.")
 
     temperature = _parse_role_option(
@@ -281,8 +312,8 @@ def _resolve_role_config(settings: Settings, role: LLMRole) -> _LMConfig:
         default=settings.llm_max_tokens,
     )
 
-    reasoning_value = configured.reasoning_effort.strip() if isinstance(configured.reasoning_effort, str) else None
-    if reasoning_value:
+    reasoning_value = overrides.reasoning_effort
+    if reasoning_value is not None:
         if reasoning_value not in _REASONING_EFFORTS:
             supported_reasoning = ", ".join(_REASONING_EFFORTS)
             raise LLMConfigError(
@@ -294,7 +325,7 @@ def _resolve_role_config(settings: Settings, role: LLMRole) -> _LMConfig:
 
     return _LMConfig(
         provider=provider,
-        model=model,
+        model=overrides.model,
         model_env_var=model_env_var,
         generation_options=_generation_options(temperature, max_tokens, reasoning_effort),
         role_label=spec.label,
@@ -321,23 +352,20 @@ def configure_dspy(settings: Settings | None = None) -> dspy.LM:
     return lm
 
 
-def _describe_provider(settings: Settings, provider: str, model: str | None, reasoning_effort: str | None) -> str:
+def _describe_provider(settings: Settings, provider: str, description: _LMDescription) -> str:
     spec = _PROVIDER_SPECS.get(provider)
     if spec is None:
         return str(provider)
-    return spec.describe(settings, model, reasoning_effort)
+    return spec.describe(settings, description)
 
 
 def _describe_role(settings: Settings, role: LLMRole) -> str:
     if role not in ROLE_LLM_SPECS:
         return f"Unknown LLM role {role!r}."
-    configured = settings.role_llm(role)
-    provider_value = configured.provider.strip() if isinstance(configured.provider, str) else ""
-    provider = provider_value or settings.llm_provider
-    model_value = configured.model.strip() if isinstance(configured.model, str) else ""
-    reasoning_value = configured.reasoning_effort.strip() if isinstance(configured.reasoning_effort, str) else None
-    reasoning_effort = reasoning_value or settings.llm_reasoning_effort
-    return _describe_provider(settings, provider, model_value or None, reasoning_effort)
+    overrides = _normalized_role_overrides(settings.role_llm(role))
+    provider = overrides.provider or settings.llm_provider
+    reasoning_effort = overrides.reasoning_effort or settings.llm_reasoning_effort
+    return _describe_provider(settings, provider, _LMDescription(overrides.model, reasoning_effort))
 
 
 def describe_llm(settings: Settings | None = None, *, role: LLMRole | None = None) -> str:
@@ -359,4 +387,4 @@ def describe_llm(settings: Settings | None = None, *, role: LLMRole | None = Non
     provider = resolve_provider(settings)
     spec = _PROVIDER_SPECS.get(provider)
     model = spec.default_model(settings) if spec is not None else None
-    return _describe_provider(settings, provider, model, settings.llm_reasoning_effort)
+    return _describe_provider(settings, provider, _LMDescription(model, settings.llm_reasoning_effort))
