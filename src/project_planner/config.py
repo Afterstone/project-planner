@@ -143,6 +143,9 @@ class Settings(BaseSettings):
     # Judge rules (optional YAML override; defaults to judge_rules.yaml in the project root)
     judge_rules_file: Path | None = None
 
+    # Synthetic training vertical SQLite database (connected, migrated with Alembic)
+    training_database_url: str = f"sqlite:///{PROJECT_ROOT / 'training.db'}"
+
     # LLM (DSPy)
     llm_provider: LLMProvider = "openrouter"
     llm_temperature: float = Field(default=0.0, ge=0.0)

@@ -1,0 +1,323 @@
+"""Contract tests for the training vertical's web sub-app with an injected fake service."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import cast
+
+import pytest
+from fastapi.testclient import TestClient
+
+from project_planner.config import Settings
+from project_planner.judge_rules import RuleFileError
+from project_planner.llm import LLMConfigError
+from project_planner.llm_response import LLMResponseError
+from project_planner.training import (
+    RubricDimension,
+    RubricValidationError,
+    RubricVersion,
+    RubricVersionNotFoundError,
+)
+from project_planner.web import create_app, create_training_app
+
+_CREATED_AT = datetime(2026, 12, 27, 10, 30, tzinfo=UTC)
+
+
+def _dimension(name: str = "Clarity", *, descriptor: str | None = None) -> RubricDimension:
+    return RubricDimension(
+        name=name,
+        descriptor=descriptor or f"{name} descriptor",
+        anchors=tuple(f"{name} anchor {score}" for score in range(1, 11)),
+    )
+
+
+def _version(version_id: int, version_number: int, *, active: bool, dimensions: tuple[RubricDimension, ...] | None = None) -> RubricVersion:
+    return RubricVersion(
+        id=version_id,
+        version_number=version_number,
+        dimensions=dimensions or (_dimension("Clarity"),),
+        is_active=active,
+        created_at=_CREATED_AT,
+    )
+
+
+def _serialized(version: RubricVersion) -> dict[str, object]:
+    return {
+        "id": version.id,
+        "version_number": version.version_number,
+        "is_active": version.is_active,
+        "created_at": version.created_at.isoformat(),
+        "dimensions": [{"name": dimension.name, "descriptor": dimension.descriptor, "anchors": list(dimension.anchors)} for dimension in version.dimensions],
+    }
+
+
+class _FakeTrainingService:
+    def __init__(self, versions: tuple[RubricVersion, ...] = ()) -> None:
+        self.versions: list[RubricVersion] = list(versions)
+        self.list_error: Exception | None = None
+        self.derive_error: Exception | None = None
+        self.create_error: Exception | None = None
+        self.activate_error: Exception | None = None
+        self.derive_calls = 0
+        self.create_calls: list[tuple[RubricDimension, ...]] = []
+        self.activate_calls: list[int] = []
+
+    def _active(self) -> RubricVersion | None:
+        return next((version for version in self.versions if version.is_active), None)
+
+    def get_active_rubric_version(self) -> RubricVersion | None:
+        if self.list_error is not None:
+            raise self.list_error
+        return self._active()
+
+    def list_rubric_versions(self) -> tuple[RubricVersion, ...]:
+        if self.list_error is not None:
+            raise self.list_error
+        return tuple(self.versions)
+
+    def derive_rubric(self) -> RubricVersion:
+        self.derive_calls += 1
+        if self.derive_error is not None:
+            raise self.derive_error
+        number = len(self.versions) + 1
+        version = _version(number, number, active=True, dimensions=(_dimension("Fresh clarity"),))
+        self.versions = [replace(existing, is_active=False) for existing in self.versions]
+        self.versions.append(version)
+        return version
+
+    def create_rubric_version(self, dimensions: tuple[RubricDimension, ...]) -> RubricVersion:
+        self.create_calls.append(tuple(dimensions))
+        if self.create_error is not None:
+            raise self.create_error
+        number = len(self.versions) + 1
+        version = _version(number, number, active=False, dimensions=tuple(dimensions))
+        self.versions.append(version)
+        return version
+
+    def activate_rubric_version(self, version_id: int) -> RubricVersion:
+        self.activate_calls.append(version_id)
+        if self.activate_error is not None:
+            raise self.activate_error
+        if not any(version.id == version_id for version in self.versions):
+            raise RubricVersionNotFoundError(f"Rubric Version {version_id} does not exist.")
+        updated = [
+            RubricVersion(
+                id=version.id,
+                version_number=version.version_number,
+                dimensions=version.dimensions,
+                is_active=version.id == version_id,
+                created_at=version.created_at,
+            )
+            for version in self.versions
+        ]
+        self.versions = updated
+        return next(version for version in updated if version.id == version_id)
+
+
+def _client(service: _FakeTrainingService) -> TestClient:
+    return TestClient(create_training_app(service_factory=lambda: cast("object", service)))  # type: ignore[arg-type]
+
+
+def _settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        github_project_owner="Afterstone",
+        github_project_number=11,
+        github_repo="Afterstone/project-planner",
+        training_database_url="sqlite:///:memory:",
+    )
+
+
+def test_training_vertical_page_is_its_own_static_page_without_dashboard_state() -> None:
+    service = _FakeTrainingService()
+    client = _client(service)
+
+    index = client.get("/")
+    script = client.get("/static/app.js")
+    styles = client.get("/static/styles.css")
+
+    assert index.status_code == 200
+    assert "text/html" in index.headers["content-type"]
+    assert "Rubric" in index.text
+    assert "./static/app.js" in index.text
+    assert "project-planner.reviews" not in index.text
+    assert script.status_code == 200
+    assert "api/rubric" in script.text
+    assert "project-planner.reviews" not in script.text
+    assert "project-planner.refinements" not in script.text
+    assert styles.status_code == 200
+
+
+def test_get_rubric_returns_active_version_and_version_history() -> None:
+    first = _version(1, 1, active=False, dimensions=(_dimension("Original"),))
+    second = _version(2, 2, active=True, dimensions=(_dimension("Clarity"), _dimension("Scope")))
+    service = _FakeTrainingService((first, second))
+
+    response = _client(service).get("/api/rubric")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "active_version": _serialized(second),
+        "versions": [_serialized(first), _serialized(second)],
+    }
+
+
+def test_get_rubric_returns_null_active_before_first_derive() -> None:
+    response = _client(_FakeTrainingService()).get("/api/rubric")
+
+    assert response.status_code == 200
+    assert response.json() == {"active_version": None, "versions": []}
+
+
+def test_derive_rubric_returns_new_version_and_rejects_cross_site_requests() -> None:
+    service = _FakeTrainingService()
+    client = _client(service)
+
+    rejected = client.post("/api/rubric/derive", headers={"Sec-Fetch-Site": "cross-site"})
+    accepted = client.post("/api/rubric/derive", headers={"Sec-Fetch-Site": "same-origin"})
+
+    assert rejected.status_code == 403
+    assert rejected.json()["error"]["code"] == "cross_origin"
+    assert service.derive_calls == 1
+    assert accepted.status_code == 200
+    version = service.get_active_rubric_version()
+    assert version is not None
+    assert accepted.json() == {"rubric_version": _serialized(version)}
+
+
+def test_create_rubric_version_accepts_edited_dimensions_and_rejects_cross_site_requests() -> None:
+    service = _FakeTrainingService()
+    client = _client(service)
+    payload = {
+        "dimensions": [
+            {
+                "name": "Clarity",
+                "descriptor": "Clear wording",
+                "anchors": [f"anchor {score}" for score in range(1, 11)],
+            }
+        ]
+    }
+
+    rejected = client.post("/api/rubric/versions", json=payload, headers={"Sec-Fetch-Site": "cross-site"})
+    assert rejected.status_code == 403
+    assert service.create_calls == []
+
+    accepted = client.post("/api/rubric/versions", json=payload, headers={"Sec-Fetch-Site": "same-origin"})
+
+    assert accepted.status_code == 201
+    assert service.create_calls == [(RubricDimension(name="Clarity", descriptor="Clear wording", anchors=tuple(f"anchor {score}" for score in range(1, 11))),)]
+    created = service.versions[-1]
+    assert accepted.json() == {"rubric_version": _serialized(created)}
+    assert created.is_active is False
+
+
+def test_activate_rubric_version_returns_activated_version_and_rejects_cross_site_requests() -> None:
+    first = _version(1, 1, active=True)
+    second = _version(2, 2, active=False)
+    service = _FakeTrainingService((first, second))
+    client = _client(service)
+
+    rejected = client.post("/api/rubric/versions/2/activate", headers={"Sec-Fetch-Site": "cross-site"})
+    accepted = client.post("/api/rubric/versions/2/activate", headers={"Sec-Fetch-Site": "same-origin"})
+
+    assert rejected.status_code == 403
+    assert service.activate_calls == [2]
+    assert accepted.status_code == 200
+    assert accepted.json() == {"rubric_version": _serialized(service.versions[1])}
+    assert service.versions[1].is_active is True
+    assert service.versions[0].is_active is False
+
+
+def test_training_web_maps_domain_errors_to_readable_envelopes() -> None:
+    service = _FakeTrainingService((_version(1, 1, active=True),))
+    client = _client(service)
+
+    service.derive_error = LLMConfigError("Strong LLM role: LLM_STRONG_MODEL is not set.")
+    config_error = client.post("/api/rubric/derive")
+
+    service.derive_error = LLMResponseError("The strong model returned invalid rubric JSON: bad payload.")
+    response_error = client.post("/api/rubric/derive")
+
+    service.derive_error = RuleFileError("Could not read judge rules file: missing.yaml")
+    rules_error = client.post("/api/rubric/derive")
+
+    service.create_error = RubricValidationError("A Rubric Version must define at least one quality dimension.")
+    validation_error = client.post("/api/rubric/versions", json={"dimensions": []})
+
+    service.activate_error = RubricVersionNotFoundError("Rubric Version 99 does not exist.")
+    not_found = client.post("/api/rubric/versions/99/activate")
+
+    service.derive_error = RuntimeError("provider down")
+    unexpected = client.post("/api/rubric/derive")
+
+    assert config_error.status_code == 503
+    assert config_error.json() == {
+        "error": {
+            "code": "llm_config",
+            "message": "Strong LLM role: LLM_STRONG_MODEL is not set.",
+            "hint": "",
+        }
+    }
+    assert response_error.status_code == 502
+    assert response_error.json()["error"]["code"] == "llm_error"
+    assert response_error.json()["error"]["message"] == "The strong model returned invalid rubric JSON: bad payload."
+    assert rules_error.status_code == 503
+    assert rules_error.json()["error"]["code"] == "rules_error"
+    assert validation_error.status_code == 400
+    assert validation_error.json() == {
+        "error": {
+            "code": "invalid_rubric",
+            "message": "A Rubric Version must define at least one quality dimension.",
+            "hint": "A Rubric Version needs at least one named dimension with a descriptor and ten anchors (scores 1-10).",
+        }
+    }
+    assert not_found.status_code == 404
+    assert not_found.json()["error"] == {
+        "code": "rubric_version_not_found",
+        "message": "Rubric Version 99 does not exist.",
+        "hint": "Refresh the rubric versions and try again.",
+    }
+    assert unexpected.status_code == 502
+    assert unexpected.json() == {"error": {"code": "review_failed", "message": "RuntimeError: provider down", "hint": ""}}
+
+
+def test_list_rubric_failure_is_mapped_to_readable_error() -> None:
+    service = _FakeTrainingService()
+    service.list_error = RuntimeError("database unavailable")
+
+    response = _client(service).get("/api/rubric")
+
+    assert response.status_code == 502
+    assert response.json() == {"error": {"code": "review_failed", "message": "RuntimeError: database unavailable", "hint": ""}}
+
+
+def test_main_app_mounts_training_vertical_under_its_own_namespace() -> None:
+    service = _FakeTrainingService((_version(1, 1, active=True),))
+    app = create_app(
+        settings=_settings(),
+        training_service_factory=lambda: cast("object", service),  # type: ignore[arg-type,return-value]
+    )
+    client = TestClient(app)
+
+    page = client.get("/training/")
+    api = client.get("/training/api/rubric")
+    derive = client.post("/training/api/rubric/derive")
+
+    assert page.status_code == 200
+    assert "Rubric" in page.text
+    assert api.status_code == 200
+    assert api.json()["active_version"]["version_number"] == 1
+    assert derive.status_code == 200
+    assert service.derive_calls == 1
+
+
+@pytest.mark.parametrize("path", ["/api/rubric/derive", "/api/rubric/versions/1/activate"])
+def test_training_actions_require_same_origin_guard(path: str) -> None:
+    service = _FakeTrainingService((_version(1, 1, active=True),))
+    client = _client(service)
+
+    response = client.post(path, headers={"Sec-Fetch-Site": "cross-site"})
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "cross_origin"

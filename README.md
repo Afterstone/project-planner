@@ -169,6 +169,7 @@ environment variables only. A relative `JUDGE_RULES_FILE` is resolved from the w
 | `GITHUB_REPO_TOKEN` | — | Fine-grained PAT with repo access and `Issues: Read` |
 | `GITHUB_REPO` | `Afterstone/project-planner` | Repository used for issue/PR data (`owner/name`) |
 | `JUDGE_RULES_FILE` | `judge_rules.yaml` if present | Optional YAML file defining the LLM judge's rules |
+| `TRAINING_DATABASE_URL` | `sqlite:///training.db` in the project root | SQLite database for the synthetic training vertical, managed by Alembic |
 | `LLM_PROVIDER` | `openrouter` | `openrouter`, `lmstudio`, or `ollama` |
 | `LLM_TEMPERATURE` | `0.0` | Sampling temperature |
 | `LLM_MAX_TOKENS` | `2048` | Max response tokens (includes reasoning tokens) |
@@ -365,11 +366,16 @@ not stop you from browsing items.
 
 The web code lives in `src/project_planner/web/`:
 
-- `app.py` — `create_app()` builds the FastAPI app, JSON endpoints, and the SSE review stream.
+- `app.py` — `create_app()` builds the FastAPI app, JSON endpoints, the SSE review stream, and
+  mounts the synthetic training sub-app at `/training`.
 - `conventions.py` — reusable cross-origin guard, error-envelope handler, backend call error
   mapping, and SSE framing/response helpers for other route namespaces.
 - `serialization.py` — converts service dataclasses to JSON and maps backend errors to
   readable error payloads.
+- `training_app.py` — `create_training_app()` builds the training vertical's own JSON routes,
+  error mapping, and `/training/` static page.
+- `training_static/` — the training vertical's own `index.html`, `styles.css`, and `app.js`
+  (no shared frontend state with the review dashboard).
 - `static/` — `index.html`, `styles.css`, and `app.js`.
 
 API endpoints (interactive docs at `/api/docs`):
@@ -395,3 +401,36 @@ The server has no authentication and uses the configured credentials, so it bind
 `127.0.0.1` by default; only pass `--host 0.0.0.0` on a network you trust. Review endpoints
 reject cross-site browser requests (`Sec-Fetch-Site`) so another website cannot spend your
 LLM credits through a local server.
+
+## Synthetic training vertical
+
+The synthetic training vertical lives in `src/project_planner/training/` and is served by its
+own FastAPI sub-app at `/training/` with its own static page. It shares the HTTP conventions
+above (cross-origin guard, error envelopes) but no routes, services, or frontend state with the
+review/refinement dashboard, which is unchanged.
+
+The vertical's single SQLite database is initialized and upgraded through Alembic migrations on
+first use (`src/project_planner/training/migrations/`). It stores **Project Board Item** records
+with a real/synthetic **Provenance** discriminator, **Rubric Versions**, and their quality
+dimensions (descriptors plus 1–10 anchors). Set `TRAINING_DATABASE_URL` to use another SQLite
+file.
+
+`TrainingService` in `training/service.py` is the single application service facade (kept
+CLI-ready for later). The **Rubric** view at `/training/` lets you:
+
+- View the active **Rubric Version** and version history.
+- Regenerate a **Rubric** from the current judge rules using the strong-role model
+  (`LLM_STRONG_*`), creating a new active immutable version.
+- Edit quality dimensions, descriptors, and 1–10 anchors and save them as a new immutable
+  version, then activate any version.
+- See readable errors for model, rules, or configuration failures without altering the active
+  version.
+
+Training API endpoints (mounted under `/training`):
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /training/api/rubric` | Active **Rubric Version** plus version history |
+| `POST /training/api/rubric/derive` | Derive a new active version from the current judge rules |
+| `POST /training/api/rubric/versions` | Save edited dimensions as a new immutable version |
+| `POST /training/api/rubric/versions/{id}/activate` | Make a version active |

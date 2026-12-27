@@ -1,0 +1,56 @@
+"""Tests for wiring settings into the training service."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from project_planner.config import Settings
+from project_planner.judge_rules import RuleFileError
+from project_planner.llm import LLMConfigError
+from project_planner.training import TrainingAssembly
+
+
+def _settings(tmp_path: Path, **overrides: object) -> Settings:
+    defaults: dict[str, object] = {
+        "training_database_url": f"sqlite:///{tmp_path / 'training.db'}",
+        "llm_provider": "lmstudio",
+        "lmstudio_model": "local-model",
+    }
+    defaults.update(overrides)
+    return Settings(_env_file=None, **defaults)
+
+
+def test_assembly_builds_and_caches_service_from_settings(tmp_path: Path) -> None:
+    assembly = TrainingAssembly(_settings(tmp_path))
+
+    service = assembly.service()
+
+    assert assembly.service() is service
+    assert (tmp_path / "training.db").exists()
+    assert service.get_active_rubric_version() is None
+    service.close()
+
+
+def test_assembly_current_judge_rules_and_missing_strong_model_error_leave_db_untouched(tmp_path: Path) -> None:
+    assembly = TrainingAssembly(_settings(tmp_path))
+    service = assembly.service()
+
+    with pytest.raises(LLMConfigError, match="LLM_STRONG_MODEL is not set"):
+        service.derive_rubric()
+
+    assert service.get_active_rubric_version() is None
+    assert service.list_rubric_versions() == ()
+    service.close()
+
+
+def test_assembly_uses_configured_rules_file_and_reports_missing_file_on_derive(tmp_path: Path) -> None:
+    assembly = TrainingAssembly(_settings(tmp_path, judge_rules_file=tmp_path / "missing.yaml"))
+    service = assembly.service()
+
+    with pytest.raises(RuleFileError, match=r"Could not read judge rules file"):
+        service.derive_rubric()
+
+    assert service.list_rubric_versions() == ()
+    service.close()

@@ -21,6 +21,8 @@ def test_defaults() -> None:
     assert settings.github_repo_token is None
     assert settings.github_repo == "Afterstone/project-planner"
     assert settings.judge_rules_file is None
+    assert settings.training_database_url.startswith("sqlite:///")
+    assert settings.training_database_url.endswith("/training.db")
     assert settings.llm_provider == "openrouter"
     assert settings.llm_temperature == 0.0
     assert settings.llm_max_tokens == 2048
@@ -115,6 +117,14 @@ def test_reads_reasoning_effort_from_environment(monkeypatch: pytest.MonkeyPatch
     settings = Settings(_env_file=None)
 
     assert settings.llm_reasoning_effort == "high"
+
+
+def test_reads_training_database_url_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TRAINING_DATABASE_URL", "sqlite:///custom-training.db")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.training_database_url == "sqlite:///custom-training.db"
 
 
 @pytest.mark.parametrize(
