@@ -12,6 +12,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
+from project_planner.training.models import Provenance
+
 revision: str = "0001_training_skeleton"
 down_revision: str | None = None
 branch_labels: str | Sequence[str] | None = None
@@ -58,12 +60,21 @@ def upgrade() -> None:
         sa.Column("item_type", sa.String(), nullable=False),
         sa.Column("title", sa.String(), nullable=False),
         sa.Column("description", sa.String(), nullable=False, server_default=""),
-        sa.Column("provenance", sa.String(), nullable=False),
+        sa.Column(
+            "provenance",
+            sa.Enum(
+                Provenance,
+                name="ck_project_board_items_provenance",
+                native_enum=False,
+                create_constraint=True,
+                values_callable=lambda enum_class: [member.value for member in enum_class],
+            ),
+            nullable=False,
+        ),
         sa.Column("provenance_metadata", sa.JSON(), nullable=False),
         sa.Column("rubric_version_id", sa.Integer(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(["rubric_version_id"], ["rubric_versions.id"]),
-        sa.CheckConstraint("provenance IN ('real', 'synthetic')", name="ck_project_board_items_provenance"),
     )
     op.create_index("ix_project_board_items_provenance", "project_board_items", ["provenance"])
     op.create_index("ix_project_board_items_rubric_version_id", "project_board_items", ["rubric_version_id"])

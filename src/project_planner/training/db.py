@@ -6,12 +6,12 @@ from typing import Any, Protocol
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Engine, Index, UniqueConstraint, create_engine, event, inspect, text
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Engine, Enum, Index, UniqueConstraint, create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlmodel import Field, Relationship, Session, SQLModel
 
-from project_planner.training.models import utc_now
+from project_planner.training.models import Provenance, utc_now
 
 __all__ = [
     "MIGRATIONS_DIR",
@@ -75,17 +75,30 @@ class RubricDimensionRow(SQLModel, table=True):
     rubric_version: RubricVersionRow | None = Relationship(back_populates="dimensions")
 
 
+def _provenance_values(enum_class: type[Provenance]) -> list[str]:
+    return [member.value for member in enum_class]
+
+
+def _provenance_enum() -> Enum:
+    return Enum(
+        Provenance,
+        name="ck_project_board_items_provenance",
+        native_enum=False,
+        create_constraint=True,
+        values_callable=_provenance_values,
+    )
+
+
 class ProjectBoardItemRow(SQLModel, table=True):
     """Persisted **Project Board Item** with a real/synthetic **Provenance** discriminator."""
 
     __tablename__ = "project_board_items"
-    __table_args__ = (CheckConstraint("provenance IN ('real', 'synthetic')", name="ck_project_board_items_provenance"),)
 
     id: int | None = Field(default=None, primary_key=True)
     item_type: str
     title: str
     description: str = Field(default="")
-    provenance: str = Field(index=True)
+    provenance: Provenance = Field(sa_column=Column(_provenance_enum(), nullable=False, index=True))
     provenance_metadata: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     rubric_version_id: int | None = Field(default=None, foreign_key="rubric_versions.id", index=True)
     created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
