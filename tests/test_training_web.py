@@ -8,6 +8,7 @@ from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
+from rubric_dimension_helpers import dimension, dimension_payload
 
 from project_planner.config import Settings
 from project_planner.judge_rules import RuleFileError
@@ -24,19 +25,11 @@ from project_planner.web import create_app, create_training_app
 _CREATED_AT = datetime(2026, 12, 27, 10, 30, tzinfo=UTC)
 
 
-def _dimension(name: str = "Clarity", *, descriptor: str | None = None) -> RubricDimension:
-    return RubricDimension(
-        name=name,
-        descriptor=descriptor or f"{name} descriptor",
-        anchors=tuple(f"{name} anchor {score}" for score in range(1, 11)),
-    )
-
-
 def _version(version_id: int, version_number: int, *, active: bool, dimensions: tuple[RubricDimension, ...] | None = None) -> RubricVersion:
     return RubricVersion(
         id=version_id,
         version_number=version_number,
-        dimensions=dimensions or (_dimension("Clarity"),),
+        dimensions=dimensions or (dimension("Clarity"),),
         is_active=active,
         created_at=_CREATED_AT,
     )
@@ -81,7 +74,7 @@ class _FakeTrainingService:
         if self.derive_error is not None:
             raise self.derive_error
         number = len(self.versions) + 1
-        version = _version(number, number, active=True, dimensions=(_dimension("Fresh clarity"),))
+        version = _version(number, number, active=True, dimensions=(dimension("Fresh clarity"),))
         self.versions = [replace(existing, is_active=False) for existing in self.versions]
         self.versions.append(version)
         return version
@@ -150,8 +143,8 @@ def test_training_vertical_page_is_its_own_static_page_without_dashboard_state()
 
 
 def test_get_rubric_returns_active_rubric_version_and_version_history() -> None:
-    first = _version(1, 1, active=False, dimensions=(_dimension("Original"),))
-    second = _version(2, 2, active=True, dimensions=(_dimension("Clarity"), _dimension("Scope")))
+    first = _version(1, 1, active=False, dimensions=(dimension("Original"),))
+    second = _version(2, 2, active=True, dimensions=(dimension("Clarity"), dimension("Scope")))
     service = _FakeTrainingService((first, second))
 
     response = _client(service).get("/api/rubric")
@@ -193,15 +186,7 @@ def test_derive_rubric_returns_new_rubric_version_and_rejects_cross_site_request
 def test_create_rubric_version_accepts_edited_dimensions_and_rejects_cross_site_requests() -> None:
     service = _FakeTrainingService()
     client = _client(service)
-    payload = {
-        "dimensions": [
-            {
-                "name": "Clarity",
-                "descriptor": "Clear wording",
-                "anchors": [f"anchor {score}" for score in range(1, 11)],
-            }
-        ]
-    }
+    payload = {"dimensions": [dimension_payload("Clarity", descriptor="Clear wording")]}
 
     rejected = client.post("/api/rubric/versions", json=payload, headers={"Sec-Fetch-Site": "cross-site"})
     assert rejected.status_code == 403
@@ -210,7 +195,7 @@ def test_create_rubric_version_accepts_edited_dimensions_and_rejects_cross_site_
     accepted = client.post("/api/rubric/versions", json=payload, headers={"Sec-Fetch-Site": "same-origin"})
 
     assert accepted.status_code == 201
-    assert service.create_calls == [(RubricDimension(name="Clarity", descriptor="Clear wording", anchors=tuple(f"anchor {score}" for score in range(1, 11))),)]
+    assert service.create_calls == [(dimension("Clarity", descriptor="Clear wording"),)]
     created = service.versions[-1]
     assert accepted.json() == {"rubric_version": _serialized(created)}
     assert created.is_active is False
