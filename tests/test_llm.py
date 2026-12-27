@@ -557,6 +557,70 @@ def test_describe_role_llm_reports_missing_api_key() -> None:
     assert describe_llm(settings, role="strong") == "openrouter model=google/gemini-3.8-flash api_key=missing"
 
 
+@pytest.mark.parametrize("role", ["strong", "triager"])
+def test_describe_role_llm_is_tolerant_of_unconfigured_roles(role: LLMRole) -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key=None,
+        openrouter_model="anthropic/claude-sonnet-5.6",
+    )
+
+    assert describe_llm(settings, role=role) == "openrouter model=<unset> api_key=missing"
+
+
+@pytest.mark.parametrize(
+    ("role", "model_field", "model"),
+    [
+        ("strong", "llm_strong_model", "google/gemini-3.8-flash"),
+        ("triager", "llm_triager_model", "deepseek/deepseek-v4.1-flash"),
+    ],
+)
+def test_describe_role_llm_reports_configured_roles_without_secrets(role: LLMRole, model_field: str, model: str) -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-super-secret",
+        **{model_field: model},
+    )
+
+    description = describe_llm(settings, role=role)
+
+    assert description == f"openrouter model={model} api_key=set"
+    assert "sk-or-super-secret" not in description
+
+
+def test_describe_role_llm_tolerates_malformed_overrides() -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        llm_triager_model="deepseek/deepseek-v4.1-flash",
+        llm_triager_temperature="hot",
+        llm_triager_max_tokens="lots",
+        llm_triager_reasoning_effort="turbo",
+    )
+
+    assert describe_llm(settings, role="triager") == "openrouter model=deepseek/deepseek-v4.1-flash reasoning=turbo api_key=set"
+
+
+def test_describe_role_llm_renders_unsupported_provider_like_default_path() -> None:
+    settings = _settings(
+        llm_provider="ollama",
+        ollama_model="qwen3:8b",
+        llm_triager_provider="not-a-provider",
+        llm_triager_model="deepseek/deepseek-v4.1-flash",
+    )
+
+    assert describe_llm(settings, role="triager") == "not-a-provider"
+
+
+def test_describe_role_llm_renders_unknown_role_without_raising() -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+    )
+
+    assert describe_llm(settings, role="unknown") == "Unknown LLM role 'unknown'."  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize(
     ("overrides", "expected"),
     [

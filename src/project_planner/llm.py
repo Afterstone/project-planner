@@ -144,7 +144,8 @@ def _reasoning_suffix(reasoning_effort: str | None) -> str:
 
 def _describe_openrouter(settings: Settings, model: str | None, reasoning_effort: str | None) -> str:
     key_status = "set" if _secret_value(settings.openrouter_api_key) else "missing"
-    return f"openrouter model={model}{_reasoning_suffix(reasoning_effort)} api_key={key_status}"
+    shown_model = model if model is not None else "<unset>"
+    return f"openrouter model={shown_model}{_reasoning_suffix(reasoning_effort)} api_key={key_status}"
 
 
 def _describe_ollama(settings: Settings, model: str | None, reasoning_effort: str | None) -> str:
@@ -320,20 +321,42 @@ def configure_dspy(settings: Settings | None = None) -> dspy.LM:
     return lm
 
 
+def _describe_provider(settings: Settings, provider: str, model: str | None, reasoning_effort: str | None) -> str:
+    spec = _PROVIDER_SPECS.get(provider)
+    if spec is None:
+        return str(provider)
+    return spec.describe(settings, model, reasoning_effort)
+
+
+def _describe_role(settings: Settings, role: LLMRole) -> str:
+    if role not in ROLE_LLM_SPECS:
+        return f"Unknown LLM role {role!r}."
+    configured = settings.role_llm(role)
+    provider_value = configured.provider.strip() if isinstance(configured.provider, str) else ""
+    provider = provider_value or settings.llm_provider
+    model_value = configured.model.strip() if isinstance(configured.model, str) else ""
+    reasoning_value = configured.reasoning_effort.strip() if isinstance(configured.reasoning_effort, str) else None
+    reasoning_effort = reasoning_value or settings.llm_reasoning_effort
+    return _describe_provider(settings, provider, model_value or None, reasoning_effort)
+
+
 def describe_llm(settings: Settings | None = None, *, role: LLMRole | None = None) -> str:
-    """Return a human-readable, secret-free summary of the selected LLM."""
+    """Return a human-readable, secret-free summary of the selected LLM.
+
+    With no ``role``, this describes the shared default LLM configuration. With a
+    ``role``, it describes that role's resolved provider, model, reasoning effort,
+    and credential status without validating role options or raising for incomplete
+    configuration: unset models render as ``<unset>``, missing API keys as
+    ``api_key=missing``, unsupported role providers render their raw provider name
+    like the default path, and unknown roles render a readable message instead of
+    raising. Malformed numeric overrides are not displayed, while a configured
+    reasoning effort is rendered verbatim; building the role LM with
+    :func:`build_role_lm` remains strict and reports configuration errors.
+    """
     settings = settings or get_settings()
     if role is not None:
-        config = _resolve_role_config(settings, role)
-        spec = _provider_spec(config.provider)
-        model = config.model
-        reasoning_effort = config.generation_options.get("reasoning_effort")
-    else:
-        provider = resolve_provider(settings)
-        spec = _PROVIDER_SPECS.get(provider)
-        if spec is None:
-            return str(provider)
-        model = spec.default_model(settings)
-        reasoning_effort = settings.llm_reasoning_effort
-
-    return spec.describe(settings, model, reasoning_effort)
+        return _describe_role(settings, role)
+    provider = resolve_provider(settings)
+    spec = _PROVIDER_SPECS.get(provider)
+    model = spec.default_model(settings) if spec is not None else None
+    return _describe_provider(settings, provider, model, settings.llm_reasoning_effort)
