@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import dspy
 import pytest
 from rubric_dimension_helpers import dimension
+from triage_helpers import RecordingPredictor
 
 from project_planner.llm import LLMConfigError
 from project_planner.llm_response import LLMResponseError
@@ -37,16 +38,6 @@ def _rubric(*dimensions: RubricDimension) -> RubricVersion:
 
 def _item(item_type: str = "issue") -> TriageItem:
     return TriageItem(title="Add login", description="Users need to log in with email.", item_type=item_type)
-
-
-class _RecordingPredictor:
-    def __init__(self, result: object, calls: list[dict[str, object]] | None = None) -> None:
-        self.result = result
-        self.calls = calls if calls is not None else []
-
-    def __call__(self, **kwargs: str) -> object:
-        self.calls.append(kwargs)
-        return self.result
 
 
 def test_baseline_triager_fans_out_predictors_in_parallel_and_maps_results_to_rubric_order() -> None:
@@ -85,10 +76,10 @@ def test_baseline_triager_fans_out_predictors_in_parallel_and_maps_results_to_ru
 
 
 def test_baseline_triager_checks_format_adherence_for_user_story_items() -> None:
-    format_calls: list[dict[str, object]] = []
-    format_predictor = _RecordingPredictor(SimpleNamespace(passes_format="no"), format_calls)
+    format_calls: list[dict[str, str]] = []
+    format_predictor = RecordingPredictor(SimpleNamespace(passes_format="no"), format_calls)
     triager = BaselineTriager(
-        predictor_factory=lambda rubric_dimension: _RecordingPredictor(SimpleNamespace(score=7, feedback="Solid.")),
+        predictor_factory=lambda rubric_dimension: RecordingPredictor(SimpleNamespace(score=7, feedback="Solid.")),
         format_predictor=format_predictor,
     )
 
@@ -111,7 +102,7 @@ def test_baseline_triager_skips_format_adherence_when_item_type_has_no_expected_
         raise AssertionError(f"Format predictor should not be called: {kwargs}")
 
     triager = BaselineTriager(
-        predictor_factory=lambda rubric_dimension: _RecordingPredictor(SimpleNamespace(score=6, feedback="Okay.")),
+        predictor_factory=lambda rubric_dimension: RecordingPredictor(SimpleNamespace(score=6, feedback="Okay.")),
         format_predictor=fail_format,  # type: ignore[arg-type]
     )
 
@@ -175,7 +166,7 @@ def test_baseline_triager_uses_lm_context_and_builds_lm_lazily_once(monkeypatch:
 
     monkeypatch.setattr(dspy, "context", _RecordingContext)
     triager = BaselineTriager(
-        predictor_factory=lambda rubric_dimension: _RecordingPredictor(SimpleNamespace(score=5, feedback="Fine.")),
+        predictor_factory=lambda rubric_dimension: RecordingPredictor(SimpleNamespace(score=5, feedback="Fine.")),
         lm_factory=factory,  # type: ignore[arg-type]
     )
 
@@ -191,7 +182,7 @@ def test_baseline_triager_surfaces_config_error_before_calling_predictors() -> N
 
     def predictor_factory(rubric_dimension: RubricDimension) -> DimensionPredictor:
         factory_calls.append(rubric_dimension)
-        return _RecordingPredictor(SimpleNamespace(score=5, feedback="Fine."))
+        return RecordingPredictor(SimpleNamespace(score=5, feedback="Fine."))
 
     def lm_factory() -> object:
         raise LLMConfigError("Triager LLM role: LLM_TRIAGER_MODEL is not set.")
@@ -214,7 +205,7 @@ def test_baseline_triager_surfaces_config_error_before_calling_predictors() -> N
     ],
 )
 def test_baseline_triager_reports_malformed_dimension_output(prediction: object, expected_message: str) -> None:
-    triager = BaselineTriager(predictor_factory=lambda rubric_dimension: _RecordingPredictor(prediction))
+    triager = BaselineTriager(predictor_factory=lambda rubric_dimension: RecordingPredictor(prediction))
 
     with pytest.raises(LLMResponseError, match=expected_message):
         triager.evaluate(_item(), _rubric(dimension("Clarity")))
@@ -222,8 +213,8 @@ def test_baseline_triager_reports_malformed_dimension_output(prediction: object,
 
 def test_baseline_triager_reports_malformed_format_adherence_output() -> None:
     triager = BaselineTriager(
-        predictor_factory=lambda rubric_dimension: _RecordingPredictor(SimpleNamespace(score=5, feedback="Fine.")),
-        format_predictor=_RecordingPredictor(SimpleNamespace(passes_format="maybe")),
+        predictor_factory=lambda rubric_dimension: RecordingPredictor(SimpleNamespace(score=5, feedback="Fine.")),
+        format_predictor=RecordingPredictor(SimpleNamespace(passes_format="maybe")),
     )
 
     with pytest.raises(LLMResponseError, match="passes_format"):

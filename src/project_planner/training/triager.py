@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Protocol, cast
@@ -10,6 +9,7 @@ from typing import Protocol, cast
 import dspy
 
 from project_planner.llm_response import coerce_bool, coerce_score, require_fields
+from project_planner.training.lazy import LazyValue
 from project_planner.training.models import (
     MAX_SCORE,
     MIN_SCORE,
@@ -97,6 +97,10 @@ def _build_dimension_predictor(dimension: RubricDimension) -> DimensionPredictor
     return cast("DimensionPredictor", dspy.Predict(signature))
 
 
+def _build_format_predictor() -> FormatAdherencePredictor:
+    return cast("FormatAdherencePredictor", dspy.Predict(FormatAdherenceSignature))
+
+
 def _invoke_predictor(predictor: Callable[..., object], kwargs: dict[str, str], lm: dspy.LM | None) -> object:
     if lm is not None:
         with dspy.context(lm=lm):
@@ -135,28 +139,17 @@ class BaselineTriager:
         lm_factory: Callable[[], dspy.LM] | None = None,
     ) -> None:
         self._predictor_factory: DimensionPredictorFactory = predictor_factory or _build_dimension_predictor
-        self._format_predictor = format_predictor
-        self._lm_factory = lm_factory
-        self._lm: dspy.LM | None = None
-        self._lock = threading.Lock()
+        if format_predictor is None:
+            self._format_predictor = LazyValue(_build_format_predictor)
+        else:
+            self._format_predictor = LazyValue(lambda: format_predictor)
+        self._lm = LazyValue(lm_factory) if lm_factory is not None else None
 
     def _ensure_lm(self) -> dspy.LM | None:
-        if self._lm is not None:
-            return self._lm
-        if self._lm_factory is None:
-            return None
-        with self._lock:
-            if self._lm is None:
-                self._lm = self._lm_factory()
-        return self._lm
+        return None if self._lm is None else self._lm.get()
 
     def _ensure_format_predictor(self) -> FormatAdherencePredictor:
-        if self._format_predictor is not None:
-            return self._format_predictor
-        with self._lock:
-            if self._format_predictor is None:
-                self._format_predictor = cast("FormatAdherencePredictor", dspy.Predict(FormatAdherenceSignature))
-            return self._format_predictor
+        return self._format_predictor.get()
 
     def evaluate(self, item: TriageItem, rubric_version: RubricVersion) -> TriageEvaluation:
         """Evaluate ``item`` against each dimension in ``rubric_version`` in parallel."""
@@ -186,7 +179,3 @@ class BaselineTriager:
             dimensions = tuple(_dimension_result(dimension, future.result()) for dimension, future in dimension_futures)
             format_adherence = None if format_future is None else _format_result(format_future.result())
         return TriageEvaluation(dimensions=dimensions, format_adherence=format_adherence)
-
-    def triage(self, item: TriageItem, rubric_version: RubricVersion) -> TriageEvaluation:
-        """Alias for :meth:`evaluate` using domain verb terminology."""
-        return self.evaluate(item, rubric_version)

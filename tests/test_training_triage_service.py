@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from rubric_dimension_helpers import dimension
+from triage_helpers import RecordingPredictor
 
 from project_planner.judge_rules import JudgeRuleSet
 from project_planner.llm import LLMConfigError
@@ -33,16 +34,6 @@ class _UnusedRubricDeriver:
         raise AssertionError("Rubric derivation is not expected in these tests.")
 
 
-class _RecordingPredictor:
-    def __init__(self, result: object, calls: list[dict[str, str]] | None = None) -> None:
-        self.result = result
-        self.calls = calls if calls is not None else []
-
-    def __call__(self, **kwargs: str) -> object:
-        self.calls.append(kwargs)
-        return self.result
-
-
 def _service(tmp_path: Path, *, triager: object | None = None) -> TrainingService:
     return TrainingService(
         database_url=f"sqlite:///{tmp_path / 'training.db'}",
@@ -57,9 +48,9 @@ def _active_rubric(service: TrainingService, *dimensions: RubricDimension) -> Ru
 
 
 def _predictors_for(scores: dict[str, tuple[int, str]]) -> DimensionPredictorFactory:
-    def factory(rubric_dimension: RubricDimension) -> _RecordingPredictor:
+    def factory(rubric_dimension: RubricDimension) -> RecordingPredictor:
         score, feedback = scores[rubric_dimension.name]
-        return _RecordingPredictor(SimpleNamespace(score=score, feedback=feedback))
+        return RecordingPredictor(SimpleNamespace(score=score, feedback=feedback))
 
     return factory
 
@@ -78,7 +69,7 @@ def test_triage_persists_scores_format_adherence_and_baseline_reference_and_relo
     format_calls: list[dict[str, str]] = []
     triager = BaselineTriager(
         predictor_factory=_predictors_for({"Clarity": (8, " Clear enough. "), "Scope": (6, "Scope is vague.")}),
-        format_predictor=_RecordingPredictor(SimpleNamespace(passes_format=True), format_calls),
+        format_predictor=RecordingPredictor(SimpleNamespace(passes_format=True), format_calls),
     )
     service = _service(tmp_path, triager=triager)
     rubric_version = _active_rubric(service)

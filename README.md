@@ -440,7 +440,8 @@ The **Triage** view lets you:
   (such as **User Story**), and the temporary unweighted aggregate score.
 - Persist each **Triage** result with its **Rubric Version** and baseline artifact reference,
   then reload the history after a page refresh, with readable errors for missing rubric or
-  configuration problems.
+  configuration problems. A single persisted result is also available from
+  `GET /training/api/triage/{id}`.
 
 Training API endpoints (mounted under `/training`):
 

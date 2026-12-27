@@ -33,9 +33,9 @@ from project_planner.training.models import (
     TriageEvaluation,
     TriageItem,
     TriageResult,
-    expected_writing_form,
     utc_now,
     validate_dimensions,
+    validate_evaluation_against_rubric,
 )
 from project_planner.training.rubric_model import RubricDeriver
 from project_planner.training.triager import Triager
@@ -178,12 +178,8 @@ class TrainingService:
         if rubric_version is None:
             raise NoActiveRubricVersionError("No active Rubric Version is available for Triage.")
         evaluation = self._triager.evaluate(item, rubric_version)
-        validated = self._validated_evaluation(item, rubric_version, evaluation)
+        validated = validate_evaluation_against_rubric(evaluation, item=item, rubric_version=rubric_version)
         return self._persist_triage(item, rubric_version.id, validated)
-
-    def triage(self, *, title: str, description: str, item_type: str) -> TriageResult:
-        """Convenience wrapper that triages a **Project Board Item** from raw fields."""
-        return self.triage_item(TriageItem(title=title, description=description, item_type=item_type))
 
     def get_triage_result(self, triage_id: int) -> TriageResult:
         """Return one persisted **Triage** result by id."""
@@ -198,22 +194,6 @@ class TrainingService:
         with self._database.session() as session:
             rows = session.scalars(select(TriageResultRow).options(selectinload(_TRIAGE_DIMENSIONS)).order_by(_TRIAGE_ID)).all()
             return tuple(_triage_from_row(row) for row in rows)
-
-    @staticmethod
-    def _validated_evaluation(item: TriageItem, rubric_version: RubricVersion, evaluation: TriageEvaluation) -> TriageEvaluation:
-        expected_names = tuple(dimension.name for dimension in rubric_version.dimensions)
-        by_name = {result.name: result for result in evaluation.dimensions}
-        if len(by_name) != len(evaluation.dimensions) or set(by_name) != set(expected_names):
-            raise LLMResponseError("The Triager must return one result for each active Rubric Version dimension.")
-        has_expected_form = expected_writing_form(item.item_type) is not None
-        if has_expected_form and evaluation.format_adherence is None:
-            raise LLMResponseError(f"The Triager did not return a Format Adherence diagnostic for Item Type {item.item_type!r}.")
-        if not has_expected_form and evaluation.format_adherence is not None:
-            raise LLMResponseError(f"The Triager returned a Format Adherence diagnostic for Item Type {item.item_type!r}, which has no expected writing form.")
-        return TriageEvaluation(
-            dimensions=tuple(by_name[name] for name in expected_names),
-            format_adherence=evaluation.format_adherence,
-        )
 
     def _persist_triage(self, item: TriageItem, rubric_version_id: int, evaluation: TriageEvaluation) -> TriageResult:
         with self._database.session() as session:
