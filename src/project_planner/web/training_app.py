@@ -10,7 +10,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
 
 from fastapi import Depends, FastAPI
 from fastapi.responses import FileResponse
@@ -44,7 +43,6 @@ TRAINING_CROSS_ORIGIN_MESSAGE = "Training actions must be started from the proje
 TRAINING_FALLBACK_ERROR_CODE = "training_failed"
 _LOGGER = logging.getLogger(__name__)
 ServiceFactory = Callable[[], TrainingService]
-_T = TypeVar("_T")
 _reject_cross_origin = cross_origin_guard(TRAINING_CROSS_ORIGIN_MESSAGE)
 
 TRAINING_ERROR_RULES: tuple[ErrorRule, ...] = (
@@ -64,7 +62,7 @@ TRAINING_ERROR_RULES: tuple[ErrorRule, ...] = (
 )
 
 
-def _call_training_backend(operation: Callable[[], _T]) -> _T:
+def _call_training_backend[T](operation: Callable[[], T]) -> T:
     return call_backend(
         operation,
         error_mapping=TRAINING_ERROR_RULES,
