@@ -10,22 +10,35 @@ from types import MappingProxyType
 from typing import Any, cast
 
 from project_planner.llm_response import LLMResponseError
-from project_planner.training.errors import GenerationValidationError, RubricValidationError, TrainingError, TriageValidationError
+from project_planner.training.errors import (
+    GenerationValidationError,
+    GradingValidationError,
+    RubricValidationError,
+    TrainingError,
+    TriageValidationError,
+)
 
 __all__ = [
     "ANCHOR_COUNT",
     "BASELINE_TRIAGER_ARTIFACT",
+    "DEFAULT_TARGET_GRADE_TOLERANCE",
     "EXPECTED_WRITING_FORMS",
     "GENERATION_RUN_KIND",
+    "GRADING_RUN_KIND",
     "MAX_SCORE",
     "MIN_SCORE",
+    "GradingDimensionResult",
+    "GradingEvaluation",
+    "GradingResult",
     "ProjectBoardItem",
     "Provenance",
+    "QualityBand",
     "QualityProfile",
     "RubricDimension",
     "RubricVersion",
     "Run",
     "RunStatus",
+    "TrainingExample",
     "TriageDimensionResult",
     "TriageEvaluation",
     "TriageItem",
@@ -34,8 +47,10 @@ __all__ = [
     "ensure_unique_names",
     "expected_writing_form",
     "normalize_item_type",
+    "quality_band_for",
     "validate_dimensions",
     "validate_evaluation_against_rubric",
+    "validate_grading_evaluation_against_rubric",
 ]
 
 ANCHOR_COUNT = 10
@@ -43,6 +58,10 @@ MIN_SCORE = 1
 MAX_SCORE = 10
 BASELINE_TRIAGER_ARTIFACT = "baseline"
 GENERATION_RUN_KIND = "generation"
+GRADING_RUN_KIND = "grading"
+DEFAULT_TARGET_GRADE_TOLERANCE = 1.0
+LOW_BAND_UPPER_BOUND = 4.0
+MEDIUM_BAND_UPPER_BOUND = 8.0
 EXPECTED_WRITING_FORMS: Mapping[str, str] = MappingProxyType({"user_story": "User Story"})
 
 
@@ -326,9 +345,26 @@ def _validate_triage_dimensions(dimensions: object) -> tuple[TriageDimensionResu
     return results
 
 
-def _validate_format_adherence(value: object) -> bool | None:
+class QualityBand(StrEnum):
+    """Aggregate quality band derived from a **Grading** aggregate score."""
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+def quality_band_for(score: float) -> QualityBand:
+    """Map an aggregate 1-10 score into a low, medium, or high quality band."""
+    if score < LOW_BAND_UPPER_BOUND:
+        return QualityBand.LOW
+    if score < MEDIUM_BAND_UPPER_BOUND:
+        return QualityBand.MEDIUM
+    return QualityBand.HIGH
+
+
+def _validate_format_adherence(value: object, *, error: type[TrainingError] = TriageValidationError) -> bool | None:
     if value is not None and not isinstance(value, bool):
-        raise TriageValidationError(f"Format Adherence must be true, false, or null, got {type(value).__name__}.")
+        raise error(f"Format Adherence must be true, false, or null, got {type(value).__name__}.")
     return value
 
 
@@ -394,6 +430,138 @@ def validate_evaluation_against_rubric(
         dimensions=tuple(by_name[name] for name in expected_names),
         format_adherence=evaluation.format_adherence,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class GradingDimensionResult:
+    """One **Rubric** dimension's **Grading** score and feedback."""
+
+    name: str
+    score: int
+    feedback: str
+
+    def __post_init__(self) -> None:
+        name = clean_text(self.name, field="Grading dimension name", error=GradingValidationError)
+        if isinstance(self.score, bool) or not isinstance(self.score, int):
+            raise GradingValidationError(f"Grading score for {name!r} must be an integer from {MIN_SCORE} to {MAX_SCORE}.")
+        if not MIN_SCORE <= self.score <= MAX_SCORE:
+            raise GradingValidationError(f"Grading score for {name!r} must be between {MIN_SCORE} and {MAX_SCORE}, got {self.score}.")
+        if not isinstance(self.feedback, str):
+            raise GradingValidationError(f"Grading feedback for {name!r} must be a string, got {type(self.feedback).__name__}.")
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "feedback", self.feedback.strip())
+
+
+def _validate_grading_dimensions(dimensions: object) -> tuple[GradingDimensionResult, ...]:
+    results = _validate_dimension_sequence(
+        dimensions,
+        item_type=GradingDimensionResult,
+        error=GradingValidationError,
+        messages=_DimensionSequenceMessages(
+            missing="A Grading result must provide a list of dimension results.",
+            empty="A Grading result must include at least one dimension result.",
+            wrong_type="Grading dimension results must be GradingDimensionResult instances.",
+        ),
+    )
+    ensure_unique_names(
+        (result.name for result in results),
+        label="Grading dimension result",
+        error=GradingValidationError,
+    )
+    return results
+
+
+@dataclass(frozen=True, slots=True)
+class GradingEvaluation:
+    """The strong model's **Grading** evaluation of a **Project Board Item** before it is persisted."""
+
+    dimensions: tuple[GradingDimensionResult, ...]
+    format_adherence: bool | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "dimensions", _validate_grading_dimensions(self.dimensions))
+        object.__setattr__(self, "format_adherence", _validate_format_adherence(self.format_adherence, error=GradingValidationError))
+
+
+@dataclass(frozen=True, slots=True)
+class GradingResult:
+    """Persisted independent **Grading** result for one **Project Board Item**."""
+
+    id: int
+    item_id: int
+    rubric_version_id: int
+    grading_run_id: int | None
+    dimensions: tuple[GradingDimensionResult, ...]
+    format_adherence: bool | None
+    created_at: datetime
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "dimensions", _validate_grading_dimensions(self.dimensions))
+        object.__setattr__(self, "format_adherence", _validate_format_adherence(self.format_adherence, error=GradingValidationError))
+
+    @property
+    def aggregate_score(self) -> float:
+        """Return the unweighted mean of the dimension scores."""
+        return sum(result.score for result in self.dimensions) / len(self.dimensions)
+
+
+def validate_grading_evaluation_against_rubric(
+    evaluation: GradingEvaluation,
+    *,
+    item_type: str,
+    rubric_version: RubricVersion,
+) -> GradingEvaluation:
+    """Align and validate a **Grading** evaluation against a **Rubric Version** and **Item Type**."""
+    expected_names = tuple(dimension.name for dimension in rubric_version.dimensions)
+    by_name = {result.name: result for result in evaluation.dimensions}
+    if len(by_name) != len(evaluation.dimensions) or set(by_name) != set(expected_names):
+        raise LLMResponseError("The strong Grading model must return one result for each Rubric Version dimension.")
+    has_expected_form = expected_writing_form(item_type) is not None
+    if has_expected_form and evaluation.format_adherence is None:
+        raise LLMResponseError(f"The strong Grading model did not return a Format Adherence diagnostic for Item Type {item_type!r}.")
+    if not has_expected_form and evaluation.format_adherence is not None:
+        raise LLMResponseError(
+            f"The strong Grading model returned a Format Adherence diagnostic for Item Type {item_type!r}, which has no expected writing form."
+        )
+    return GradingEvaluation(
+        dimensions=tuple(by_name[name] for name in expected_names),
+        format_adherence=evaluation.format_adherence,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TrainingExample:
+    """A graded **Synthetic Project Board Item** in the shared **Dataset**."""
+
+    item: ProjectBoardItem
+    grading: GradingResult
+
+    @property
+    def aggregate_target(self) -> float | None:
+        """Return the requested aggregate target, when the item has a **Quality Profile**."""
+        profile = self.item.target_quality_profile
+        return None if profile is None else profile.aggregate_target
+
+    @property
+    def aggregate_grade(self) -> float:
+        """Return the independent **Grading** aggregate score."""
+        return self.grading.aggregate_score
+
+    @property
+    def quality_band(self) -> QualityBand:
+        """Return the aggregate quality band derived from the independent grade."""
+        return quality_band_for(self.aggregate_grade)
+
+    @property
+    def target_grade_delta(self) -> float | None:
+        """Return the independent grade aggregate minus the requested aggregate target."""
+        target = self.aggregate_target
+        return None if target is None else self.aggregate_grade - target
+
+    def has_target_grade_disagreement(self, *, tolerance: float = DEFAULT_TARGET_GRADE_TOLERANCE) -> bool | None:
+        """Return whether the grade differs from the requested target by more than ``tolerance``."""
+        delta = self.target_grade_delta
+        return None if delta is None else abs(delta) > tolerance
 
 
 def utc_now() -> datetime:

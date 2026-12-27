@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -15,6 +16,8 @@ from project_planner.judge_rules import JudgeRuleSet, load_rule_set
 from project_planner.llm import LLMConfigError
 from project_planner.llm_response import LLMResponseError
 from project_planner.training.db import (
+    GradingDimensionResultRow,
+    GradingResultRow,
     ProjectBoardItemRow,
     RubricDimensionRow,
     RubricVersionRow,
@@ -25,6 +28,7 @@ from project_planner.training.db import (
 )
 from project_planner.training.errors import (
     GenerationValidationError,
+    GradingValidationError,
     NoActiveRubricVersionError,
     RubricValidationError,
     RubricVersionNotFoundError,
@@ -32,23 +36,33 @@ from project_planner.training.errors import (
     TriageResultNotFoundError,
 )
 from project_planner.training.generator import GenerationRequest, SyntheticItemContent, SyntheticItemGenerator
+from project_planner.training.grading import Grader
 from project_planner.training.models import (
     BASELINE_TRIAGER_ARTIFACT,
+    DEFAULT_TARGET_GRADE_TOLERANCE,
     GENERATION_RUN_KIND,
+    GRADING_RUN_KIND,
+    GradingDimensionResult,
+    GradingEvaluation,
+    GradingResult,
     ProjectBoardItem,
     Provenance,
+    QualityBand,
     QualityProfile,
     RubricDimension,
     RubricVersion,
     Run,
     RunStatus,
+    TrainingExample,
     TriageDimensionResult,
     TriageEvaluation,
     TriageItem,
     TriageResult,
+    normalize_item_type,
     utc_now,
     validate_dimensions,
     validate_evaluation_against_rubric,
+    validate_grading_evaluation_against_rubric,
 )
 from project_planner.training.rubric_model import RubricDeriver
 from project_planner.training.sampling import GenerationTarget, SamplingConfig, SamplingStrategy, StratifiedSamplingStrategy
@@ -63,9 +77,16 @@ _VERSION_ACTIVE = cast(Any, RubricVersionRow.is_active)
 _VERSION_DIMENSIONS = cast(Any, RubricVersionRow.dimensions)
 _TRIAGE_ID = cast(Any, TriageResultRow.id)
 _TRIAGE_DIMENSIONS = cast(Any, TriageResultRow.dimensions)
+_GRADING_ID = cast(Any, GradingResultRow.id)
+_GRADING_ITEM_ID = cast(Any, GradingResultRow.item_id)
+_GRADING_RUN_ID = cast(Any, GradingResultRow.grading_run_id)
+_GRADING_DIMENSIONS = cast(Any, GradingResultRow.dimensions)
 _RUN_ID = cast(Any, RunRow.id)
+_RUN_KIND = cast(Any, RunRow.kind)
 _ITEM_ID = cast(Any, ProjectBoardItemRow.id)
+_ITEM_TYPE = cast(Any, ProjectBoardItemRow.item_type)
 _ITEM_RUN_ID = cast(Any, ProjectBoardItemRow.generation_run_id)
+_ITEM_RUBRIC_VERSION_ID = cast(Any, ProjectBoardItemRow.rubric_version_id)
 _ITEM_PROVENANCE = cast(Any, ProjectBoardItemRow.provenance)
 
 
@@ -107,6 +128,22 @@ def _triage_from_row(row: TriageResultRow) -> TriageResult:
     )
 
 
+def _grading_from_row(row: GradingResultRow) -> GradingResult:
+    dimensions = tuple(
+        GradingDimensionResult(name=dimension.name, score=dimension.score, feedback=dimension.feedback)
+        for dimension in sorted(row.dimensions, key=lambda item: item.position)
+    )
+    return GradingResult(
+        id=_persisted_id(row.id, label="Grading result"),
+        item_id=row.item_id,
+        rubric_version_id=row.rubric_version_id,
+        grading_run_id=row.grading_run_id,
+        dimensions=dimensions,
+        format_adherence=row.format_adherence,
+        created_at=row.created_at,
+    )
+
+
 def _run_from_row(row: RunRow) -> Run:
     return Run(
         id=_persisted_id(row.id, label="Run"),
@@ -139,13 +176,16 @@ def _item_from_row(row: ProjectBoardItemRow) -> ProjectBoardItem:
     )
 
 
-def _readable_run_error(exc: Exception) -> str:
+def _readable_run_error(exc: Exception, *, fallback: str = "Run failed.") -> str:
     message = str(exc).strip()
-    return message or f"{type(exc).__name__}: generation failed."
+    return message or f"{type(exc).__name__}: {fallback}"
 
 
-def _require_run(session: Session, run_id: int) -> RunRow:
-    row = session.scalars(select(RunRow).where(_RUN_ID == run_id)).first()
+def _require_run(session: Session, run_id: int, *, kind: str | None = None) -> RunRow:
+    statement = select(RunRow).where(_RUN_ID == run_id)
+    if kind is not None:
+        statement = statement.where(_RUN_KIND == kind)
+    row = session.scalars(statement).first()
     if row is None:
         raise RunNotFoundError(f"Run {run_id} does not exist.")
     return row
@@ -171,6 +211,15 @@ class _UnconfiguredGenerator:
         )
 
 
+class _UnconfiguredGrader:
+    """Strong grading collaborator used when a direct service caller omitted one."""
+
+    def evaluate(self, item: ProjectBoardItem, rubric_version: RubricVersion) -> GradingEvaluation:
+        raise LLMConfigError(
+            "Strong LLM role: LLM_STRONG_MODEL is not set. Build the training service through TrainingAssembly with the strong role configured."
+        )
+
+
 class TrainingService:
     """Single application service facade for the synthetic training vertical.
 
@@ -188,6 +237,7 @@ class TrainingService:
         rules_loader: Callable[[], JudgeRuleSet] = load_rule_set,
         triager: Triager | None = None,
         generator: SyntheticItemGenerator | None = None,
+        grader: Grader | None = None,
         sampling_strategy: SamplingStrategy | None = None,
     ) -> None:
         self._database = TrainingDatabase(database_url)
@@ -195,6 +245,7 @@ class TrainingService:
         self._rules_loader = rules_loader
         self._triager: Triager = triager or _UnconfiguredTriager()
         self._generator: SyntheticItemGenerator = generator or _UnconfiguredGenerator()
+        self._grader: Grader = grader or _UnconfiguredGrader()
         self._sampling_strategy: SamplingStrategy = sampling_strategy or StratifiedSamplingStrategy()
 
     def close(self) -> None:
@@ -307,14 +358,14 @@ class TrainingService:
         return run
 
     def get_generation_run(self, run_id: int) -> Run:
-        """Return one persisted **Run** by id."""
+        """Return one persisted generation **Run** by id."""
         with self._database.session() as session:
-            return _run_from_row(_require_run(session, run_id))
+            return _run_from_row(_require_run(session, run_id, kind=GENERATION_RUN_KIND))
 
     def list_generation_runs(self) -> tuple[Run, ...]:
-        """Return every persisted **Run** ordered from oldest to newest."""
+        """Return every persisted generation **Run** ordered from oldest to newest."""
         with self._database.session() as session:
-            rows = session.scalars(select(RunRow).order_by(_RUN_ID)).all()
+            rows = session.scalars(select(RunRow).where(_RUN_KIND == GENERATION_RUN_KIND).order_by(_RUN_ID)).all()
             return tuple(_run_from_row(row) for row in rows)
 
     def list_project_board_items(
@@ -334,31 +385,240 @@ class TrainingService:
             return tuple(_item_from_row(row) for row in rows)
 
     def stream_generation_run(self, run_id: int) -> Iterator[Run]:
-        """Yield **Run** snapshots from the current persisted state until it is terminal."""
-        initial = self.get_generation_run(run_id)
+        """Yield generation **Run** snapshots from the current persisted state until terminal."""
+        return self._stream_run(self.get_generation_run, run_id)
+
+    def wait_for_generation_run(self, run_id: int, *, timeout: float = 10.0) -> Run:
+        """Wait for a generation **Run** to reach a terminal status, returning its final snapshot."""
+        return self._wait_for_run(self.get_generation_run, run_id, timeout=timeout)
+
+    def stream_grading_run(self, run_id: int) -> Iterator[Run]:
+        """Yield grading **Run** snapshots from the current persisted state until terminal."""
+        return self._stream_run(self.get_grading_run, run_id)
+
+    def wait_for_grading_run(self, run_id: int, *, timeout: float = 10.0) -> Run:
+        """Wait for a grading **Run** to reach a terminal status, returning its final snapshot."""
+        return self._wait_for_run(self.get_grading_run, run_id, timeout=timeout)
+
+    def _stream_run(self, getter: Callable[[int], Run], run_id: int) -> Iterator[Run]:
+        initial = getter(run_id)
 
         def _stream() -> Iterator[Run]:
             current = initial
             yield current
             while not current.is_terminal:
                 time.sleep(_RUN_POLL_INTERVAL)
-                updated = self.get_generation_run(run_id)
+                updated = getter(run_id)
                 if updated != current:
                     current = updated
                     yield current
 
         return _stream()
 
-    def wait_for_generation_run(self, run_id: int, *, timeout: float = 10.0) -> Run:
-        """Wait for a **Run** to reach a terminal status, returning its final snapshot."""
+    def _wait_for_run(self, getter: Callable[[int], Run], run_id: int, *, timeout: float) -> Run:
         deadline = time.monotonic() + timeout
-        current = self.get_generation_run(run_id)
+        current = getter(run_id)
         while not current.is_terminal:
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Run {run_id} did not finish within {timeout} seconds.")
             time.sleep(_RUN_POLL_INTERVAL)
-            current = self.get_generation_run(run_id)
+            current = getter(run_id)
         return current
+
+    def start_grading(self) -> Run:
+        """Persist a grading **Run** over ungraded synthetic items and start it in-process."""
+        with self._database.session() as session:
+            rubric_version_id = self._grading_rubric_version_id(session)
+            graded_item_ids = select(_GRADING_ITEM_ID)
+            item_ids = tuple(
+                session.scalars(select(_ITEM_ID).where(_ITEM_PROVENANCE == Provenance.SYNTHETIC, _ITEM_ID.not_in(graded_item_ids)).order_by(_ITEM_ID)).all()
+            )
+            row = RunRow(
+                kind=GRADING_RUN_KIND,
+                status=RunStatus.PENDING,
+                total=len(item_ids),
+                completed=0,
+                config={"item_ids": list(item_ids)},
+                rubric_version_id=rubric_version_id,
+                created_at=utc_now(),
+            )
+            session.add(row)
+            session.flush()
+            run_id = _persisted_id(row.id, label="Run")
+            session.commit()
+            run = _run_from_row(row)
+        worker = threading.Thread(
+            target=self._execute_grading_run,
+            args=(run_id, item_ids),
+            name=f"project-planner-grading-{run_id}",
+            daemon=True,
+        )
+        worker.start()
+        return run
+
+    def get_grading_run(self, run_id: int) -> Run:
+        """Return one persisted grading **Run** by id."""
+        with self._database.session() as session:
+            return _run_from_row(_require_run(session, run_id, kind=GRADING_RUN_KIND))
+
+    def list_grading_runs(self) -> tuple[Run, ...]:
+        """Return every persisted grading **Run** ordered from oldest to newest."""
+        with self._database.session() as session:
+            rows = session.scalars(select(RunRow).where(_RUN_KIND == GRADING_RUN_KIND).order_by(_RUN_ID)).all()
+            return tuple(_run_from_row(row) for row in rows)
+
+    def list_grading_results(self, *, run_id: int | None = None) -> tuple[GradingResult, ...]:
+        """Return persisted **Grading** results, optionally filtered to one **Run**."""
+        with self._database.session() as session:
+            statement = select(GradingResultRow).options(selectinload(_GRADING_DIMENSIONS)).order_by(_GRADING_ID)
+            if run_id is not None:
+                statement = statement.where(_GRADING_RUN_ID == run_id)
+            rows = session.scalars(statement).all()
+            return tuple(_grading_from_row(row) for row in rows)
+
+    def list_ungraded_synthetic_items(self) -> tuple[ProjectBoardItem, ...]:
+        """Return synthetic **Project Board Items** that have no **Grading** result yet."""
+        with self._database.session() as session:
+            graded_item_ids = select(_GRADING_ITEM_ID)
+            rows = session.scalars(
+                select(ProjectBoardItemRow).where(_ITEM_PROVENANCE == Provenance.SYNTHETIC, _ITEM_ID.not_in(graded_item_ids)).order_by(_ITEM_ID)
+            ).all()
+            return tuple(_item_from_row(row) for row in rows)
+
+    def list_dataset(
+        self,
+        *,
+        item_type: str | None = None,
+        rubric_version_id: int | None = None,
+        quality_band: QualityBand | str | None = None,
+        disagreement: bool | None = None,
+        tolerance: float = DEFAULT_TARGET_GRADE_TOLERANCE,
+    ) -> tuple[TrainingExample, ...]:
+        """Return graded synthetic **Project Board Items** from the shared **Dataset**, with filters."""
+        if not math.isfinite(tolerance) or tolerance < 0:
+            raise GradingValidationError("Target-grade disagreement tolerance must be a finite number of 0 or greater.")
+        band = self._normalize_quality_band(quality_band)
+        normalized_item_type: str | None = None
+        if item_type is not None:
+            try:
+                normalized_item_type = normalize_item_type(item_type)
+            except Exception as exc:
+                raise GradingValidationError(f"Unknown Item Type filter {item_type!r}.") from exc
+        with self._database.session() as session:
+            statement = (
+                select(GradingResultRow)
+                .join(ProjectBoardItemRow, _GRADING_ITEM_ID == _ITEM_ID)
+                .where(_ITEM_PROVENANCE == Provenance.SYNTHETIC)
+                .options(selectinload(_GRADING_DIMENSIONS))
+                .order_by(_GRADING_ITEM_ID)
+            )
+            if normalized_item_type is not None:
+                statement = statement.where(_ITEM_TYPE == normalized_item_type)
+            if rubric_version_id is not None:
+                statement = statement.where(_ITEM_RUBRIC_VERSION_ID == rubric_version_id)
+            grading_by_item_id = {row.item_id: _grading_from_row(row) for row in session.scalars(statement).all()}
+            if not grading_by_item_id:
+                return ()
+            item_rows = session.scalars(select(ProjectBoardItemRow).where(_ITEM_ID.in_(grading_by_item_id)).order_by(_ITEM_ID)).all()
+            item_and_grading = tuple((_item_from_row(row), grading_by_item_id[_persisted_id(row.id, label="Project Board Item")]) for row in item_rows)
+        examples: list[TrainingExample] = []
+        for item, grading in item_and_grading:
+            example = TrainingExample(item=item, grading=grading)
+            if band is not None and example.quality_band is not band:
+                continue
+            if disagreement is not None and example.has_target_grade_disagreement(tolerance=tolerance) is not disagreement:
+                continue
+            examples.append(example)
+        return tuple(examples)
+
+    @staticmethod
+    def _normalize_quality_band(quality_band: QualityBand | str | None) -> QualityBand | None:
+        if quality_band is None:
+            return None
+        if isinstance(quality_band, QualityBand):
+            return quality_band
+        try:
+            return QualityBand(str(quality_band).strip().casefold())
+        except ValueError as exc:
+            expected = ", ".join(band.value for band in QualityBand)
+            raise GradingValidationError(f"Unknown quality band {quality_band!r}. Expected one of: {expected}.") from exc
+
+    @staticmethod
+    def _grading_rubric_version_id(session: Session) -> int:
+        active = session.scalars(select(RubricVersionRow).where(_VERSION_ACTIVE.is_(True)).order_by(_VERSION_NUMBER.desc()).limit(1)).first()
+        if active is not None:
+            return _persisted_id(active.id, label="Rubric Version")
+        latest = session.scalars(select(RubricVersionRow).order_by(_VERSION_NUMBER.desc()).limit(1)).first()
+        if latest is None:
+            raise NoActiveRubricVersionError("No active Rubric Version is available for Grading.")
+        return _persisted_id(latest.id, label="Rubric Version")
+
+    def _execute_grading_run(self, run_id: int, item_ids: Sequence[int]) -> None:
+        try:
+            self._mark_run_running(run_id)
+            for item_id in item_ids:
+                item, rubric_version = self._load_grading_target(item_id)
+                evaluation = self._grader.evaluate(item, rubric_version)
+                if not isinstance(evaluation, GradingEvaluation):
+                    raise LLMResponseError(f"The strong Grading model returned an invalid Grading result: {type(evaluation).__name__}.")
+                validated = validate_grading_evaluation_against_rubric(
+                    evaluation,
+                    item_type=item.item_type,
+                    rubric_version=rubric_version,
+                )
+                self._persist_grading_result(
+                    run_id=run_id,
+                    item_id=item.id,
+                    rubric_version_id=rubric_version.id,
+                    evaluation=validated,
+                )
+        except Exception as exc:
+            self._fail_run(run_id, _readable_run_error(exc, fallback="grading failed."))
+        else:
+            self._complete_run(run_id)
+
+    def _load_grading_target(self, item_id: int) -> tuple[ProjectBoardItem, RubricVersion]:
+        with self._database.session() as session:
+            item_row = session.scalars(select(ProjectBoardItemRow).where(_ITEM_ID == item_id)).first()
+            if item_row is None:
+                raise RunNotFoundError(f"Project Board Item {item_id} does not exist.")
+            if item_row.rubric_version_id is None:
+                raise GradingValidationError(f"Synthetic Project Board Item {item_id} has no Rubric Version to grade against.")
+            rubric_row = self._require_version(session, item_row.rubric_version_id)
+            return _item_from_row(item_row), _version_from_row(rubric_row)
+
+    def _persist_grading_result(
+        self,
+        *,
+        run_id: int,
+        item_id: int,
+        rubric_version_id: int,
+        evaluation: GradingEvaluation,
+    ) -> None:
+        with self._database.session() as session:
+            row = GradingResultRow(
+                item_id=item_id,
+                rubric_version_id=rubric_version_id,
+                grading_run_id=run_id,
+                format_adherence=evaluation.format_adherence,
+                created_at=utc_now(),
+            )
+            session.add(row)
+            session.flush()
+            row_id = _persisted_id(row.id, label="Grading result")
+            for position, dimension in enumerate(evaluation.dimensions):
+                session.add(
+                    GradingDimensionResultRow(
+                        grading_result_id=row_id,
+                        position=position,
+                        name=dimension.name,
+                        score=dimension.score,
+                        feedback=dimension.feedback,
+                    )
+                )
+            run_row = _require_run(session, run_id)
+            run_row.completed += 1
+            session.commit()
 
     def _execute_generation_run(
         self,
@@ -374,7 +634,7 @@ class TrainingService:
                 content = self._validated_synthetic_content(self._generator.generate(request))
                 self._persist_synthetic_item(run_id=run_id, request=request, content=content, config=config)
         except Exception as exc:
-            self._fail_run(run_id, _readable_run_error(exc))
+            self._fail_run(run_id, _readable_run_error(exc, fallback="generation failed."))
         else:
             self._complete_run(run_id)
 

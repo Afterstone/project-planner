@@ -18,6 +18,8 @@ from project_planner.training.models import GENERATION_RUN_KIND, Provenance, Run
 
 __all__ = [
     "MIGRATIONS_DIR",
+    "GradingDimensionResultRow",
+    "GradingResultRow",
     "ProjectBoardItemRow",
     "RubricDimensionRow",
     "RubricVersionRow",
@@ -176,6 +178,48 @@ class TriageDimensionResultRow(SQLModel, table=True):
     score: int
     feedback: str
     triage_result: Mapped[TriageResultRow | None] = Relationship(sa_relationship=relationship("TriageResultRow", back_populates="dimensions"))
+
+
+class GradingResultRow(SQLModel, table=True):
+    """Persisted independent **Grading** result for one **Project Board Item**."""
+
+    __tablename__ = "grading_results"
+    __table_args__ = (UniqueConstraint("item_id", name="uq_grading_results_item_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    item_id: int = Field(foreign_key="project_board_items.id", index=True)
+    rubric_version_id: int = Field(foreign_key="rubric_versions.id", index=True)
+    grading_run_id: int | None = Field(default=None, foreign_key="runs.id", index=True)
+    format_adherence: bool | None = Field(default=None)
+    created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
+    dimensions: Mapped[list[GradingDimensionResultRow]] = Relationship(
+        sa_relationship=relationship(
+            "GradingDimensionResultRow",
+            back_populates="grading_result",
+            cascade="all, delete-orphan",
+            order_by="GradingDimensionResultRow.position",
+        )
+    )
+
+
+class GradingDimensionResultRow(SQLModel, table=True):
+    """Persisted per-dimension score and feedback for one **Grading** result."""
+
+    __tablename__ = "grading_dimension_results"
+    __table_args__ = (
+        UniqueConstraint("grading_result_id", "position", name="uq_grading_dimension_results_result_position"),
+        UniqueConstraint("grading_result_id", "name", name="uq_grading_dimension_results_result_name"),
+        CheckConstraint("position >= 0", name="ck_grading_dimension_results_non_negative_position"),
+        CheckConstraint("score >= 1 AND score <= 10", name="ck_grading_dimension_results_score_range"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    grading_result_id: int = Field(foreign_key="grading_results.id", index=True, ondelete="CASCADE")
+    position: int = Field(default=0)
+    name: str
+    score: int
+    feedback: str
+    grading_result: Mapped[GradingResultRow | None] = Relationship(sa_relationship=relationship("GradingResultRow", back_populates="dimensions"))
 
 
 def _enable_sqlite_foreign_keys(dbapi_connection: _DbapiConnection, _connection_record: object) -> None:

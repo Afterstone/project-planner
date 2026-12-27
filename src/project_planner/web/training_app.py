@@ -18,8 +18,10 @@ from fastapi.staticfiles import StaticFiles
 from project_planner.config import Settings, get_settings
 from project_planner.training import (
     GenerationValidationError,
+    GradingValidationError,
     NoActiveRubricVersionError,
     Provenance,
+    QualityBand,
     RubricValidationError,
     RubricVersionNotFoundError,
     Run,
@@ -46,9 +48,11 @@ from project_planner.web.training_serialization import (
     CreateRubricVersionRequest,
     SamplingConfigRequest,
     TriageItemRequest,
+    serialize_grading_result,
     serialize_project_board_item,
     serialize_rubric_version,
     serialize_run,
+    serialize_training_example,
     serialize_triage_result,
 )
 
@@ -104,6 +108,12 @@ TRAINING_ERROR_RULES: tuple[ErrorRule, ...] = (
         HTTP_BAD_REQUEST,
         "invalid_sampling",
         "Provide a positive count, an Item Type mix, at least one topic, and Quality Profiles matching the active Rubric Version dimensions.",
+    ),
+    ErrorRule(
+        (GradingValidationError,),
+        HTTP_BAD_REQUEST,
+        "invalid_grading",
+        "Select a valid Item Type, Rubric Version, quality band, and target-grade disagreement filter.",
     ),
     *COMMON_ERROR_RULES,
 )
@@ -199,7 +209,7 @@ def _register_triage_routes(app: FastAPI, factory: ServiceFactory) -> None:
         return _call_training_backend(load)
 
 
-def _generation_event_stream(snapshots: Iterator[Run]) -> Iterator[str]:
+def _run_event_stream(snapshots: Iterator[Run], *, failed_code: str, failure_message: str) -> Iterator[str]:
     last: Run | None = None
     try:
         for snapshot in snapshots:
@@ -218,7 +228,7 @@ def _generation_event_stream(snapshots: Iterator[Run]) -> Iterator[str]:
     if last.status == RunStatus.COMPLETED:
         yield sse_event("done", {"run": serialize_run(last)})
     elif last.status == RunStatus.FAILED:
-        error = error_body("generation_failed", last.error or "Generation Run failed.")
+        error = error_body(failed_code, last.error or failure_message)
         yield sse_event("failed", {"run": serialize_run(last), "error": error["error"]})
 
 
@@ -277,7 +287,87 @@ def _register_generation_routes(app: FastAPI, factory: ServiceFactory) -> None:
             return service.stream_generation_run(run_id)
 
         snapshots = _call_training_backend(prepare)
-        return sse_response(_generation_event_stream(snapshots))
+        return sse_response(_run_event_stream(snapshots, failed_code="generation_failed", failure_message="Generation Run failed."))
+
+
+def _register_grading_routes(app: FastAPI, factory: ServiceFactory) -> None:
+    @app.get("/api/grading", summary="Read grading Runs and ungraded items")
+    def read_grading() -> dict[str, object]:
+        """Return persisted grading **Runs** and ungraded synthetic **Project Board Items**."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            runs = service.list_grading_runs()
+            ungraded = service.list_ungraded_synthetic_items()
+            return {
+                "runs": [serialize_run(run) for run in runs],
+                "ungraded_items": [serialize_project_board_item(item) for item in ungraded],
+            }
+
+        return _call_training_backend(load)
+
+    @app.post("/api/grading/runs", status_code=201, dependencies=[Depends(_reject_cross_origin)], summary="Start grading Run")
+    def start_grading() -> dict[str, object]:
+        """Persist and start a background grading **Run** over ungraded synthetic items."""
+
+        def run() -> dict[str, object]:
+            service = factory()
+            return {"run": serialize_run(service.start_grading())}
+
+        return _call_training_backend(run)
+
+    @app.get("/api/grading/runs/{run_id}", summary="Get grading Run")
+    def read_grading_run(run_id: int) -> dict[str, object]:
+        """Return one persisted grading **Run** and its **Grading** results."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            grading_run = service.get_grading_run(run_id)
+            results = service.list_grading_results(run_id=run_id)
+            return {
+                "run": serialize_run(grading_run),
+                "results": [serialize_grading_result(result) for result in results],
+            }
+
+        return _call_training_backend(load)
+
+    @app.get(
+        "/api/grading/runs/{run_id}/stream",
+        dependencies=[Depends(_reject_cross_origin)],
+        summary="Stream grading Run progress",
+    )
+    def stream_grading_run(run_id: int) -> StreamingResponse:
+        """Stream grading **Run** progress over Server-Sent Events."""
+
+        def prepare() -> Iterator[Run]:
+            service = factory()
+            return service.stream_grading_run(run_id)
+
+        snapshots = _call_training_backend(prepare)
+        return sse_response(_run_event_stream(snapshots, failed_code="grading_failed", failure_message="Grading Run failed."))
+
+
+def _register_dataset_routes(app: FastAPI, factory: ServiceFactory) -> None:
+    @app.get("/api/dataset", summary="Browse Dataset")
+    def read_dataset(
+        item_type: str | None = None,
+        rubric_version_id: int | None = None,
+        quality_band: QualityBand | None = None,
+        disagreement: bool | None = None,
+    ) -> dict[str, object]:
+        """Return graded synthetic **Training Examples** from the shared **Dataset**."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            examples = service.list_dataset(
+                item_type=item_type,
+                rubric_version_id=rubric_version_id,
+                quality_band=quality_band,
+                disagreement=disagreement,
+            )
+            return {"examples": [serialize_training_example(example) for example in examples]}
+
+        return _call_training_backend(load)
 
 
 def create_training_app(settings: Settings | None = None, *, service_factory: ServiceFactory | None = None) -> FastAPI:
@@ -306,5 +396,7 @@ def create_training_app(settings: Settings | None = None, *, service_factory: Se
     _register_rubric_routes(app, factory)
     _register_triage_routes(app, factory)
     _register_generation_routes(app, factory)
+    _register_grading_routes(app, factory)
+    _register_dataset_routes(app, factory)
     app.mount("/static", StaticFiles(directory=TRAINING_STATIC_DIR), name="static")
     return app

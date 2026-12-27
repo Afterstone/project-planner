@@ -15,6 +15,11 @@ const state = {
   generationItems: [],
   currentRunId: null,
   runStream: null,
+  gradingRuns: [],
+  gradingUngradedItems: [],
+  currentGradingRunId: null,
+  gradingRunStream: null,
+  datasetExamples: [],
   profileSignature: null,
 };
 
@@ -609,16 +614,12 @@ function isActiveRunStatus(status) {
   return status === "pending" || status === "running";
 }
 
-function renderGenerationRun() {
-  if (!els.generationRun) return;
-  const run = state.generationRuns.find((candidate) => candidate.id === state.currentRunId);
-  els.generationRun.replaceChildren();
+function renderRunDetails(run, emptyMessage) {
+  const fragment = document.createDocumentFragment();
   if (!run) {
-    applyBadge(els.runStatusBadge, "No Run");
-    els.generationRun.append(mutedMessage("Start a generation Run to see live progress here."));
-    return;
+    fragment.append(mutedMessage(emptyMessage));
+    return fragment;
   }
-  applyBadge(els.runStatusBadge, runStatusLabel(run.status), runStatusVariant(run.status));
   const progress = run.progress || { completed: 0, total: run.total || 0 };
   const total = Number(progress.total || 0);
   const completed = Number(progress.completed || 0);
@@ -645,7 +646,7 @@ function renderGenerationRun() {
   fill.style.width = `${percent}%`;
   bar.append(fill);
   summary.append(meta, bar);
-  els.generationRun.append(summary);
+  fragment.append(summary);
 
   if (run.error) {
     const error = document.createElement("div");
@@ -653,8 +654,20 @@ function renderGenerationRun() {
     const label = document.createElement("strong");
     label.textContent = "Run error: ";
     error.append(label, document.createTextNode(run.error));
-    els.generationRun.append(error);
+    fragment.append(error);
   }
+  return fragment;
+}
+
+function renderGenerationRun() {
+  if (!els.generationRun) return;
+  const run = state.generationRuns.find((candidate) => candidate.id === state.currentRunId);
+  if (!run) {
+    applyBadge(els.runStatusBadge, "No Run");
+  } else {
+    applyBadge(els.runStatusBadge, runStatusLabel(run.status), runStatusVariant(run.status));
+  }
+  els.generationRun.replaceChildren(renderRunDetails(run, "Start a generation Run to see live progress here."));
 }
 
 function renderRunHistory() {
@@ -785,6 +798,7 @@ function attachRunStream(runId) {
     updateRunFromEvent(event);
     closeRunStream();
     loadGeneration({ resumeStream: false }).catch(showError);
+    loadGrading({ resumeStream: false }).catch(showError);
   });
   stream.addEventListener("failed", (event) => {
     const payload = updateRunFromEvent(event);
@@ -840,12 +854,321 @@ async function submitSampling(event) {
   }
 }
 
+function upsertGradingRun(run) {
+  const index = state.gradingRuns.findIndex((candidate) => candidate.id === run.id);
+  if (index === -1) {
+    state.gradingRuns = [...state.gradingRuns, run];
+    return;
+  }
+  const next = [...state.gradingRuns];
+  next[index] = run;
+  state.gradingRuns = next;
+}
+
+function renderUngradedCount() {
+  if (!els.ungradedCountBadge) return;
+  const count = (state.gradingUngradedItems || []).length;
+  applyBadge(els.ungradedCountBadge, `${count} ungraded item${count === 1 ? "" : "s"}`);
+}
+
+function renderGradingRun() {
+  if (!els.gradingRun) return;
+  const run = state.gradingRuns.find((candidate) => candidate.id === state.currentGradingRunId);
+  if (!run) {
+    applyBadge(els.gradingRunStatusBadge, "No Run");
+  } else {
+    applyBadge(els.gradingRunStatusBadge, runStatusLabel(run.status), runStatusVariant(run.status));
+  }
+  els.gradingRun.replaceChildren(renderRunDetails(run, "Start a grading Run to grade ungraded Synthetic Project Board Items."));
+}
+
+function renderGradingRunHistory() {
+  if (!els.gradingRunHistory) return;
+  els.gradingRunHistory.replaceChildren();
+  if (state.gradingRuns.length === 0) return;
+  for (const run of [...state.gradingRuns].reverse()) {
+    const row = document.createElement("div");
+    row.className = "version-row";
+
+    const meta = document.createElement("div");
+    meta.className = "version-meta";
+    const name = document.createElement("strong");
+    name.textContent = `Run #${run.id}`;
+    const progress = run.progress || { completed: 0, total: run.total || 0 };
+    const details = document.createElement("span");
+    details.className = "version-dimensions";
+    details.textContent = `${progress.completed} / ${progress.total} · ${formatDate(run.created_at)}`;
+    meta.append(name, createBadge(runStatusLabel(run.status), runStatusVariant(run.status)), details);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const view = document.createElement("button");
+    view.type = "button";
+    view.textContent = run.id === state.currentGradingRunId ? "Viewing" : "View";
+    view.addEventListener("click", () => {
+      state.currentGradingRunId = run.id;
+      renderGradingRun();
+      renderGradingRunHistory();
+      if (isActiveRunStatus(run.status)) attachGradingStream(run.id);
+    });
+    actions.append(view);
+
+    row.append(meta, actions);
+    els.gradingRunHistory.append(row);
+  }
+}
+
+function closeGradingRunStream() {
+  if (state.gradingRunStream) {
+    state.gradingRunStream.close();
+    state.gradingRunStream = null;
+  }
+}
+
+function attachGradingStream(runId) {
+  closeGradingRunStream();
+  if (typeof EventSource === "undefined") return;
+  const stream = new EventSource(apiUrl(`api/grading/runs/${runId}/stream`));
+  state.gradingRunStream = stream;
+
+  const updateRunFromEvent = (event) => {
+    let payload;
+    try {
+      payload = JSON.parse(event.data);
+    } catch {
+      return null;
+    }
+    if (payload && payload.run) {
+      upsertGradingRun(payload.run);
+      if (state.currentGradingRunId === null) state.currentGradingRunId = payload.run.id;
+      renderGradingRun();
+      renderGradingRunHistory();
+    }
+    return payload;
+  };
+
+  stream.addEventListener("progress", (event) => {
+    updateRunFromEvent(event);
+  });
+  stream.addEventListener("done", (event) => {
+    updateRunFromEvent(event);
+    closeGradingRunStream();
+    loadGrading({ resumeStream: false }).catch(showError);
+    loadDataset().catch(showError);
+  });
+  stream.addEventListener("failed", (event) => {
+    const payload = updateRunFromEvent(event);
+    if (payload && payload.error) {
+      showError(new ApiError(payload.error.message, payload.error.hint, payload.error.code));
+    }
+    closeGradingRunStream();
+    loadGrading({ resumeStream: false }).catch(showError);
+  });
+}
+
+async function loadGrading(options = {}) {
+  const { resumeStream = true } = options;
+  const data = await requestJson("api/grading");
+  state.gradingRuns = data.runs || [];
+  state.gradingUngradedItems = data.ungraded_items || [];
+  if (
+    state.currentGradingRunId === null ||
+    !state.gradingRuns.some((run) => run.id === state.currentGradingRunId)
+  ) {
+    state.currentGradingRunId =
+      state.gradingRuns.length > 0 ? state.gradingRuns[state.gradingRuns.length - 1].id : null;
+  }
+  renderGradingRun();
+  renderGradingRunHistory();
+  renderUngradedCount();
+  const run = state.gradingRuns.find((candidate) => candidate.id === state.currentGradingRunId);
+  if (resumeStream && run && isActiveRunStatus(run.status)) {
+    attachGradingStream(run.id);
+  }
+}
+
+async function startGradingRun() {
+  clearError();
+  setBusy(true);
+  try {
+    const data = await requestJson("api/grading/runs", { method: "POST" });
+    const run = data.run;
+    upsertGradingRun(run);
+    state.currentGradingRunId = run.id;
+    renderGradingRun();
+    renderGradingRunHistory();
+    attachGradingStream(run.id);
+    await loadGrading({ resumeStream: false });
+  } catch (error) {
+    showError(error);
+  } finally {
+    setBusy(false);
+  }
+}
+
+function qualityBandLabel(value) {
+  const label = String(value || "");
+  return label ? label.charAt(0).toUpperCase() + label.slice(1) : "Unknown";
+}
+
+function renderDatasetRubricOptions() {
+  if (!els.datasetFilterRubricVersion) return;
+  const current = els.datasetFilterRubricVersion.value;
+  els.datasetFilterRubricVersion.replaceChildren();
+  const all = document.createElement("option");
+  all.value = "";
+  all.textContent = "All Rubric Versions";
+  els.datasetFilterRubricVersion.append(all);
+  for (const version of [...(state.versions || [])].reverse()) {
+    const option = document.createElement("option");
+    option.value = String(version.id);
+    option.textContent = `v${version.version_number}${version.is_active ? " (active)" : ""}`;
+    els.datasetFilterRubricVersion.append(option);
+  }
+  if (current && [...els.datasetFilterRubricVersion.options].some((option) => option.value === current)) {
+    els.datasetFilterRubricVersion.value = current;
+  }
+}
+
+function buildDatasetQuery() {
+  const params = new URLSearchParams();
+  const itemType = els.datasetFilterItemType ? els.datasetFilterItemType.value : "";
+  const rubricVersionId = els.datasetFilterRubricVersion ? els.datasetFilterRubricVersion.value : "";
+  const qualityBand = els.datasetFilterQualityBand ? els.datasetFilterQualityBand.value : "";
+  const disagreement = els.datasetFilterDisagreement ? els.datasetFilterDisagreement.value : "";
+  if (itemType) params.set("item_type", itemType);
+  if (rubricVersionId) params.set("rubric_version_id", rubricVersionId);
+  if (qualityBand) params.set("quality_band", qualityBand);
+  if (disagreement) params.set("disagreement", disagreement);
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+function datasetDimensionRow(dimension, targetProfile) {
+  const row = document.createElement("tr");
+  const name = document.createElement("th");
+  name.scope = "row";
+  name.textContent = dimension.name;
+  const targetScore = targetProfile && targetProfile.targets ? targetProfile.targets[dimension.name] : undefined;
+  const target = document.createElement("td");
+  target.textContent = targetScore === undefined ? "—" : `${targetScore} / 10`;
+  const grade = document.createElement("td");
+  grade.textContent = `${dimension.score} / 10`;
+  const feedback = document.createElement("td");
+  feedback.textContent = dimension.feedback || "No feedback provided.";
+  row.append(name, target, grade, feedback);
+  return row;
+}
+
+function renderDataset() {
+  if (!els.datasetExamples) return;
+  els.datasetExamples.replaceChildren();
+  const examples = state.datasetExamples || [];
+  applyBadge(els.datasetCountBadge, `${examples.length} example${examples.length === 1 ? "" : "s"}`);
+  if (examples.length === 0) {
+    els.datasetExamples.append(
+      mutedMessage("No graded Synthetic Project Board Items match these filters. Start a grading Run on the Generate/grade view."),
+    );
+    return;
+  }
+  for (const example of [...examples].reverse()) {
+    const item = example.item;
+    const grading = example.grading;
+    const card = document.createElement("article");
+    card.className = "synthetic-item dataset-example";
+
+    const head = document.createElement("div");
+    head.className = "dimension-head";
+    const title = document.createElement("h3");
+    title.textContent = item.title;
+    head.append(title, createBadge(itemTypeTitle(item.item_type)));
+
+    const description = document.createElement("p");
+    description.className = "synthetic-description";
+    description.textContent = item.description;
+
+    const badges = document.createElement("div");
+    badges.className = "triage-badges";
+    badges.append(
+      createBadge(`Rubric Version #${item.rubric_version_id}`),
+      createBadge(`Quality band: ${qualityBandLabel(example.quality_band)}`, example.quality_band === "high" ? "active" : ""),
+    );
+    if (example.target_grade_disagreement === null || example.target_grade_disagreement === undefined) {
+      badges.append(createBadge("Target–grade: no target"));
+    } else if (example.target_grade_disagreement) {
+      badges.append(createBadge("Target–grade disagreement", "fail"));
+    } else {
+      badges.append(createBadge("Target–grade aligned", "active"));
+    }
+    const formatBadge =
+      grading.format_adherence === null || grading.format_adherence === undefined
+        ? createBadge("Format Adherence: not applicable")
+        : createBadge(`Format Adherence: ${grading.format_adherence ? "Pass" : "Fail"}`, grading.format_adherence ? "active" : "fail");
+    badges.append(formatBadge);
+
+    const comparison = document.createElement("p");
+    comparison.className = "muted synthetic-meta";
+    const targetText =
+      example.aggregate_target === null || example.aggregate_target === undefined
+        ? "—"
+        : `${formatAggregateScore(example.aggregate_target)} / 10`;
+    const deltaText =
+      example.target_grade_delta === null || example.target_grade_delta === undefined
+        ? "—"
+        : `${example.target_grade_delta >= 0 ? "+" : ""}${formatAggregateScore(example.target_grade_delta)}`;
+    comparison.textContent = `Target aggregate: ${targetText} · Grade aggregate: ${formatAggregateScore(example.aggregate_grade)} / 10 · Delta (grade − target): ${deltaText} · Grading Run #${grading.grading_run_id ?? "—"}`;
+
+    const table = document.createElement("table");
+    table.className = "anchors dataset-dimension-table";
+    const tableHead = document.createElement("thead");
+    tableHead.innerHTML = "<tr><th>Dimension</th><th>Target</th><th>Grade</th><th>Feedback</th></tr>";
+    table.append(tableHead);
+    const tbody = document.createElement("tbody");
+    for (const dimension of grading.dimensions || []) {
+      tbody.append(datasetDimensionRow(dimension, item.target_quality_profile));
+    }
+    table.append(tbody);
+
+    card.append(head, description, comparison, badges, table);
+    els.datasetExamples.append(card);
+  }
+}
+
+function renderDatasetFilters() {
+  renderDatasetRubricOptions();
+}
+
+async function loadDataset() {
+  const query = buildDatasetQuery();
+  const data = await requestJson(`api/dataset${query}`);
+  state.datasetExamples = data.examples || [];
+  renderDataset();
+}
+
+async function submitDatasetFilters(event) {
+  event.preventDefault();
+  clearError();
+  try {
+    await loadDataset();
+  } catch (error) {
+    showError(error);
+  }
+}
+
 function switchView(viewName) {
-  const normalized = ["rubric", "generate", "triage"].includes(viewName) ? viewName : "rubric";
+  const normalized = ["rubric", "generate", "dataset", "triage"].includes(viewName) ? viewName : "rubric";
   els.rubricView.hidden = normalized !== "rubric";
   els.generateView.hidden = normalized !== "generate";
+  els.datasetView.hidden = normalized !== "dataset";
   els.triageView.hidden = normalized !== "triage";
-  if (normalized === "generate") ensureSamplingProfiles();
+  if (normalized === "generate") {
+    ensureSamplingProfiles();
+    loadGrading().catch(showError);
+  }
+  if (normalized === "dataset") {
+    renderDatasetFilters();
+    loadDataset().catch(showError);
+  }
   for (const tab of document.querySelectorAll("[data-view]")) {
     const active = tab.dataset.view === normalized;
     tab.classList.toggle("active", active);
@@ -863,6 +1186,7 @@ async function loadRubric() {
   state.versions = data.versions || [];
   renderActiveRubric();
   renderVersions();
+  renderDatasetRubricOptions();
 }
 
 async function loadTriage() {
@@ -938,6 +1262,7 @@ function init() {
   els.editorDimensions = document.getElementById("editor-dimensions");
   els.rubricView = document.getElementById("rubric-view");
   els.generateView = document.getElementById("generate-view");
+  els.datasetView = document.getElementById("dataset-view");
   els.triageView = document.getElementById("triage-view");
   els.triageRubricBadge = document.getElementById("triage-rubric-badge");
   els.generationRubricBadge = document.getElementById("generation-rubric-badge");
@@ -957,6 +1282,18 @@ function init() {
   els.runHistory = document.getElementById("run-history");
   els.generationItems = document.getElementById("generation-items");
   els.itemCountBadge = document.getElementById("item-count-badge");
+  els.ungradedCountBadge = document.getElementById("ungraded-count-badge");
+  els.gradingRun = document.getElementById("grading-run");
+  els.gradingRunStatusBadge = document.getElementById("grading-run-status-badge");
+  els.gradingRunHistory = document.getElementById("grading-run-history");
+  els.startGradingButton = document.getElementById("start-grading-button");
+  els.datasetFilters = document.getElementById("dataset-filters");
+  els.datasetFilterItemType = document.getElementById("dataset-filter-item-type");
+  els.datasetFilterRubricVersion = document.getElementById("dataset-filter-rubric-version");
+  els.datasetFilterQualityBand = document.getElementById("dataset-filter-quality-band");
+  els.datasetFilterDisagreement = document.getElementById("dataset-filter-disagreement");
+  els.datasetExamples = document.getElementById("dataset-examples");
+  els.datasetCountBadge = document.getElementById("dataset-count-badge");
 
   initItemTypeMix();
   document.getElementById("derive-button").addEventListener("click", deriveRubric);
@@ -975,10 +1312,22 @@ function init() {
   }
   els.triageForm.addEventListener("submit", submitTriage);
   els.samplingForm.addEventListener("submit", submitSampling);
+  els.startGradingButton.addEventListener("click", startGradingRun);
+  els.datasetFilters.addEventListener("submit", submitDatasetFilters);
+  for (const select of [
+    els.datasetFilterItemType,
+    els.datasetFilterRubricVersion,
+    els.datasetFilterQualityBand,
+    els.datasetFilterDisagreement,
+  ]) {
+    select.addEventListener("change", () => loadDataset().catch(showError));
+  }
 
   loadRubric().catch(showError);
   loadTriage().catch(showError);
   loadGeneration().catch(showError);
+  loadGrading().catch(showError);
+  loadDataset().catch(showError);
 }
 
 document.addEventListener("DOMContentLoaded", init);
