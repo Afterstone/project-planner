@@ -54,7 +54,7 @@ TRAINING_ERROR_RULES: tuple[ErrorRule, ...] = (
         (RubricVersionNotFoundError,),
         _HTTP_NOT_FOUND,
         "rubric_version_not_found",
-        "Refresh the rubric versions and try again.",
+        "Refresh the Rubric Versions and try again.",
     ),
     ErrorRule(
         (RubricValidationError,),
@@ -126,8 +126,10 @@ def create_training_app(settings: Settings | None = None, *, service_factory: Se
     def index() -> FileResponse:
         return FileResponse(TRAINING_STATIC_DIR / "index.html")
 
-    @app.get("/api/rubric")
+    @app.get("/api/rubric", summary="Get Rubric Versions")
     def read_rubric() -> dict[str, object]:
+        """Return the active **Rubric Version** and version history."""
+
         def load() -> dict[str, object]:
             service = factory()
             active = service.get_active_rubric_version()
@@ -139,16 +141,20 @@ def create_training_app(settings: Settings | None = None, *, service_factory: Se
 
         return call_backend(load, error_mapping=TRAINING_ERROR_RULES, logger=_LOGGER, fallback_code=TRAINING_FALLBACK_ERROR_CODE)
 
-    @app.post("/api/rubric/derive", dependencies=[Depends(_reject_cross_origin)])
+    @app.post("/api/rubric/derive", dependencies=[Depends(_reject_cross_origin)], summary="Derive Rubric Version")
     def derive_rubric() -> dict[str, object]:
+        """Derive a new active **Rubric Version** from the current judge rules."""
+
         def run() -> dict[str, object]:
             service = factory()
             return {"rubric_version": serialize_rubric_version(service.derive_rubric())}
 
         return call_backend(run, error_mapping=TRAINING_ERROR_RULES, logger=_LOGGER, fallback_code=TRAINING_FALLBACK_ERROR_CODE)
 
-    @app.post("/api/rubric/versions", status_code=201, dependencies=[Depends(_reject_cross_origin)])
+    @app.post("/api/rubric/versions", status_code=201, dependencies=[Depends(_reject_cross_origin)], summary="Create Rubric Version")
     def create_rubric_version(payload: CreateRubricVersionRequest) -> dict[str, object]:
+        """Save edited dimensions as a new immutable **Rubric Version**."""
+
         def run() -> dict[str, object]:
             service = factory()
             dimensions = [dimension.to_dimension() for dimension in payload.dimensions]
@@ -156,8 +162,10 @@ def create_training_app(settings: Settings | None = None, *, service_factory: Se
 
         return call_backend(run, error_mapping=TRAINING_ERROR_RULES, logger=_LOGGER, fallback_code=TRAINING_FALLBACK_ERROR_CODE)
 
-    @app.post("/api/rubric/versions/{version_id}/activate", dependencies=[Depends(_reject_cross_origin)])
+    @app.post("/api/rubric/versions/{version_id}/activate", dependencies=[Depends(_reject_cross_origin)], summary="Activate Rubric Version")
     def activate_rubric_version(version_id: int) -> dict[str, object]:
+        """Make one **Rubric Version** active."""
+
         def run() -> dict[str, object]:
             service = factory()
             return {"rubric_version": serialize_rubric_version(service.activate_rubric_version(version_id))}

@@ -149,7 +149,7 @@ def test_training_vertical_page_is_its_own_static_page_without_dashboard_state()
     assert styles.status_code == 200
 
 
-def test_get_rubric_returns_active_version_and_version_history() -> None:
+def test_get_rubric_returns_active_rubric_version_and_version_history() -> None:
     first = _version(1, 1, active=False, dimensions=(_dimension("Original"),))
     second = _version(2, 2, active=True, dimensions=(_dimension("Clarity"), _dimension("Scope")))
     service = _FakeTrainingService((first, second))
@@ -163,14 +163,14 @@ def test_get_rubric_returns_active_version_and_version_history() -> None:
     }
 
 
-def test_get_rubric_returns_null_active_before_first_derive() -> None:
+def test_get_rubric_returns_no_active_rubric_version_before_first_derive() -> None:
     response = _client(_FakeTrainingService()).get("/api/rubric")
 
     assert response.status_code == 200
     assert response.json() == {"active_version": None, "versions": []}
 
 
-def test_derive_rubric_returns_new_version_and_rejects_cross_site_requests() -> None:
+def test_derive_rubric_returns_new_rubric_version_and_rejects_cross_site_requests() -> None:
     service = _FakeTrainingService()
     client = _client(service)
 
@@ -280,7 +280,7 @@ def test_training_web_maps_domain_errors_to_readable_envelopes() -> None:
     assert not_found.json()["error"] == {
         "code": "rubric_version_not_found",
         "message": "Rubric Version 99 does not exist.",
-        "hint": "Refresh the rubric versions and try again.",
+        "hint": "Refresh the Rubric Versions and try again.",
     }
     assert unexpected.status_code == 502
     assert unexpected.json() == {"error": {"code": "training_failed", "message": "RuntimeError: provider down", "hint": ""}}
