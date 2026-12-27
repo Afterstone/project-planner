@@ -98,6 +98,7 @@ addopts = [
 [tool.mutmut]
 also_copy = ["judge_rules.yaml"]
 source_paths = ["src/"]
+do_not_mutate = ["src/project_planner/training/migrations/*"]
 pytest_add_cli_args_test_selection = ["tests/", "-m", "not slow"]
 # mutate_only_covered_lines = true
 mutants_dir = ".mutmut_cache"

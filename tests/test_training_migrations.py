@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import inspect, select
+from sqlalchemy import Enum, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
 from project_planner.training import Provenance, TrainingDatabase, upgrade_database
@@ -44,6 +44,17 @@ def test_upgrade_database_initializes_empty_sqlite_database_to_head(tmp_path: Pa
             context = MigrationContext.configure(connection)
             head = ScriptDirectory.from_config(alembic_config(url)).get_current_head()
             assert context.get_current_revision() == head
+
+
+def test_provenance_column_type_uses_provenance_enum_values_and_check_constraint() -> None:
+    column_type = ProjectBoardItemRow.__table__.c.provenance.type
+
+    assert isinstance(column_type, Enum)
+    assert column_type.enum_class is Provenance
+    assert column_type.enums == ["real", "synthetic"]
+    assert column_type.name == "ck_project_board_items_provenance"
+    assert column_type.native_enum is False
+    assert column_type.create_constraint is True
 
 
 def test_project_board_items_schema_supports_real_and_synthetic_provenance(tmp_path: Path) -> None:
@@ -90,6 +101,52 @@ def test_project_board_items_schema_supports_real_and_synthetic_provenance(tmp_p
         assert items[1].rubric_version_id == rubric_version.id
 
         session.add(ProjectBoardItemRow(item_type="issue", title="Bad", description="", provenance="other", provenance_metadata={}))
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+
+def test_provenance_persists_stored_enum_values_and_enforces_check_constraint(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url)
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        session.add(
+            ProjectBoardItemRow(
+                item_type="issue",
+                title="Real item",
+                description="",
+                provenance=Provenance.REAL,
+                provenance_metadata={},
+            )
+        )
+        session.commit()
+
+        with database.engine.connect() as connection:
+            stored_values = connection.execute(text("SELECT provenance FROM project_board_items")).scalars().all()
+            table_sql = connection.execute(
+                text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'project_board_items'")
+            ).scalar_one()
+        assert stored_values == ["real"]
+        assert "CHECK (provenance IN ('real', 'synthetic'))" in table_sql
+
+
+def test_create_engine_enforces_sqlite_foreign_keys_at_runtime(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url)
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        with database.engine.connect() as connection:
+            assert connection.execute(text("PRAGMA foreign_keys")).scalar_one() == 1
+
+        session.add(
+            ProjectBoardItemRow(
+                item_type="issue",
+                title="Orphaned item",
+                description="",
+                provenance=Provenance.REAL,
+                provenance_metadata={},
+                rubric_version_id=999,
+            )
+        )
         with pytest.raises(IntegrityError):
             session.commit()
         session.rollback()

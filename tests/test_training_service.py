@@ -92,6 +92,31 @@ def test_derive_rubric_uses_current_rules_and_persists_active_rubric_version(tmp
     assert reopened.get_active_rubric_version() == version
 
 
+def test_service_returns_real_created_at_matching_persisted_timestamp(tmp_path: Path) -> None:
+    service, _, _ = _service(tmp_path)
+    before = datetime.now(UTC)
+    version = service.derive_rubric()
+    after = datetime.now(UTC)
+
+    created_at = version.created_at
+    assert isinstance(created_at, datetime)
+    assert created_at.isoformat()
+    persisted_timestamp = created_at if created_at.tzinfo is not None else created_at.replace(tzinfo=UTC)
+    assert before <= persisted_timestamp <= after
+    assert service.get_rubric_version(version.id).created_at == created_at
+    assert service.get_active_rubric_version().created_at == created_at
+    assert service.list_rubric_versions()[0].created_at == created_at
+
+    reopened = TrainingService(
+        database_url=f"sqlite:///{tmp_path / 'training.db'}",
+        rubric_deriver=_FakeRubricDeriver(),
+        rules_loader=_RulesLoader(),
+    )
+    assert reopened.get_rubric_version(version.id).created_at == created_at
+    assert reopened.get_active_rubric_version().created_at == created_at
+    assert reopened.list_rubric_versions()[0].created_at == created_at
+
+
 def test_create_rubric_version_is_immutable_and_activation_switches_active(tmp_path: Path) -> None:
     service, _, _ = _service(tmp_path)
     original = service.derive_rubric()

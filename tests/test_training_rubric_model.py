@@ -13,6 +13,7 @@ from project_planner.judge_rules import JudgeRule, JudgeRuleSet
 from project_planner.llm import LLMConfigError
 from project_planner.llm_response import LLMResponseError
 from project_planner.training import LLMRubricDeriver
+from project_planner.training.rubric_model import RubricDiscoverySignature
 
 
 def _dimensions_payload() -> list[dict[str, object]]:
@@ -106,6 +107,46 @@ def test_llm_rubric_deriver_reports_missing_response_field() -> None:
 
     with pytest.raises(LLMResponseError, match="missing: dimensions"):
         LLMRubricDeriver(predictor=predictor).derive(_rules())
+
+
+def test_llm_rubric_deriver_defaults_to_dspy_predictor_for_rubric_discovery_signature(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    constructed_signatures: list[object] = []
+    calls: list[dict[str, object]] = []
+    sentinel_lm = object()
+
+    class _CapturingPredictor:
+        def __init__(self, signature: object) -> None:
+            constructed_signatures.append(signature)
+
+        def __call__(self, **kwargs: object) -> object:
+            calls.append(kwargs)
+            return SimpleNamespace(dimensions=json.dumps(_dimensions_payload()))
+
+    class _NoopContext:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> None:
+            return None
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr(dspy, "Predict", _CapturingPredictor)
+    monkeypatch.setattr(dspy, "context", _NoopContext)
+    deriver = LLMRubricDeriver(lm_factory=lambda: sentinel_lm)  # type: ignore[arg-type,return-value]
+
+    dimensions = deriver.derive(_rules())
+
+    assert constructed_signatures == [RubricDiscoverySignature]
+    assert len(calls) == 1
+    assert isinstance(calls[0]["rules"], str)
+    assert dimensions == (
+        dimension("Clarity", descriptor="The item is easy to understand."),
+        dimension("Actionability", descriptor="The item says what to build."),
+    )
 
 
 def test_llm_rubric_deriver_builds_lm_lazily_once_and_uses_dspy_context(monkeypatch: pytest.MonkeyPatch) -> None:

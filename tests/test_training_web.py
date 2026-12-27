@@ -21,6 +21,7 @@ from project_planner.training import (
     RubricVersionNotFoundError,
 )
 from project_planner.web import create_app, create_training_app
+from project_planner.web import training_app as training_app_module
 
 _CREATED_AT = datetime(2026, 12, 27, 10, 30, tzinfo=UTC)
 
@@ -120,6 +121,52 @@ def _settings() -> Settings:
         github_repo="Afterstone/project-planner",
         training_database_url="sqlite:///:memory:",
     )
+
+
+def _install_fake_assembly(monkeypatch: pytest.MonkeyPatch, service: _FakeTrainingService) -> list[Settings]:
+    captured: list[Settings] = []
+
+    class _FakeTrainingAssembly:
+        def __init__(self, settings: Settings) -> None:
+            captured.append(settings)
+            self._service = service
+
+        def service(self) -> _FakeTrainingService:
+            return self._service
+
+    monkeypatch.setattr(training_app_module, "TrainingAssembly", _FakeTrainingAssembly)
+    return captured
+
+
+def test_create_training_app_builds_default_assembly_from_provided_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = _FakeTrainingService((_version(1, 1, active=True),))
+    captured = _install_fake_assembly(monkeypatch, service)
+    settings = _settings()
+    other_settings = _settings().model_copy(update={"training_database_url": "sqlite:///other.db"})
+    monkeypatch.setattr(training_app_module, "get_settings", lambda: other_settings)
+
+    client = TestClient(create_training_app(settings))
+    response = client.get("/api/rubric")
+
+    assert response.status_code == 200
+    assert response.json()["active_version"]["version_number"] == 1
+    assert len(captured) == 1
+    assert captured[0] is settings
+
+
+def test_create_training_app_builds_default_assembly_from_resolved_settings_when_omitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = _FakeTrainingService((_version(1, 1, active=True),))
+    captured = _install_fake_assembly(monkeypatch, service)
+    settings = _settings()
+    monkeypatch.setattr(training_app_module, "get_settings", lambda: settings)
+
+    client = TestClient(create_training_app())
+    response = client.get("/api/rubric")
+
+    assert response.status_code == 200
+    assert response.json()["active_version"]["version_number"] == 1
+    assert len(captured) == 1
+    assert captured[0] is settings
 
 
 def test_training_vertical_page_is_its_own_static_page_without_dashboard_state() -> None:
