@@ -35,9 +35,29 @@ def run_migrations_offline() -> None:
 
 def run_migrations_with_connection(connection: Connection) -> None:
     """Run migrations against an existing connection."""
-    context.configure(connection=connection, target_metadata=target_metadata, render_as_batch=True)
-    with context.begin_transaction():
-        context.run_migrations()
+    is_sqlite = connection.dialect.name == "sqlite"
+    if is_sqlite:
+        # SQLite batch migrations recreate tables by dropping the original. With
+        # foreign key enforcement enabled, dropping a referenced parent table
+        # fails and leaves a stale _alembic_tmp_* table behind. PRAGMA changes
+        # only take effect outside a transaction, so clear SQLAlchemy's implicit
+        # autobegin before disabling enforcement.
+        connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        connection.commit()
+    try:
+        context.configure(connection=connection, target_metadata=target_metadata, render_as_batch=True)
+        with context.begin_transaction():
+            context.run_migrations()
+            if is_sqlite:
+                violations = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise RuntimeError(f"Migration introduced foreign key violations: {violations}")
+    finally:
+        if is_sqlite:
+            if connection.in_transaction():
+                connection.rollback()
+            connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+            connection.commit()
 
 
 def run_migrations_online() -> None:
