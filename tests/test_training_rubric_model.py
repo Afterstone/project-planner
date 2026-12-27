@@ -7,25 +7,18 @@ from types import SimpleNamespace
 
 import dspy
 import pytest
+from rubric_dimension_helpers import dimension, dimension_payload
 
 from project_planner.judge_rules import JudgeRule, JudgeRuleSet
 from project_planner.llm import LLMConfigError
 from project_planner.llm_response import LLMResponseError
-from project_planner.training import LLMRubricDeriver, RubricDimension
+from project_planner.training import LLMRubricDeriver
 
 
 def _dimensions_payload() -> list[dict[str, object]]:
     return [
-        {
-            "name": "Clarity",
-            "descriptor": "The item is easy to understand.",
-            "anchors": [f"Clarity level {score}" for score in range(1, 11)],
-        },
-        {
-            "name": "Actionability",
-            "descriptor": "The item says what to build.",
-            "anchors": [f"Actionability level {score}" for score in range(1, 11)],
-        },
+        dimension_payload("Clarity", descriptor="The item is easy to understand."),
+        dimension_payload("Actionability", descriptor="The item says what to build."),
     ]
 
 
@@ -61,16 +54,8 @@ def test_llm_rubric_deriver_passes_rendered_enabled_rules_and_decodes_json() -> 
     assert "Bounded scope: Keep the scope small." in prompt
     assert "Disabled rule" not in prompt
     assert dimensions == (
-        RubricDimension(
-            name="Clarity",
-            descriptor="The item is easy to understand.",
-            anchors=tuple(f"Clarity level {score}" for score in range(1, 11)),
-        ),
-        RubricDimension(
-            name="Actionability",
-            descriptor="The item says what to build.",
-            anchors=tuple(f"Actionability level {score}" for score in range(1, 11)),
-        ),
+        dimension("Clarity", descriptor="The item is easy to understand."),
+        dimension("Actionability", descriptor="The item says what to build."),
     )
 
 
@@ -95,8 +80,8 @@ def test_llm_rubric_deriver_accepts_code_fenced_json_and_structured_lists() -> N
         (
             json.dumps(
                 [
-                    {"name": "Clarity", "descriptor": "Clear.", "anchors": [f"{i}" for i in range(1, 11)]},
-                    {"name": "clarity", "descriptor": "Again.", "anchors": [f"{i}" for i in range(1, 11)]},
+                    dimension_payload("Clarity", descriptor="Clear."),
+                    dimension_payload("clarity", descriptor="Again."),
                 ]
             ),
             "The strong model returned an invalid rubric: Rubric dimension name 'clarity' duplicates 'Clarity'.",

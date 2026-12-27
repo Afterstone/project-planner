@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from rubric_dimension_helpers import anchors, dimension
 
 from project_planner.judge_rules import DEFAULT_RULE_SET, JudgeRuleSet, RuleFileError
 from project_planner.llm import LLMConfigError
@@ -20,21 +21,9 @@ from project_planner.training import (
 from project_planner.training.models import validate_dimensions
 
 
-def _anchors(prefix: str) -> tuple[str, ...]:
-    return tuple(f"{prefix} anchor {score}" for score in range(1, 11))
-
-
-def _dimension(name: str = "Clarity", *, descriptor: str | None = None, prefix: str | None = None) -> RubricDimension:
-    return RubricDimension(
-        name=name,
-        descriptor=descriptor or f"{name} descriptor",
-        anchors=_anchors(prefix or name),
-    )
-
-
 class _FakeRubricDeriver:
     def __init__(self, dimensions: tuple[RubricDimension, ...] | None = None, error: Exception | None = None) -> None:
-        self.dimensions = dimensions or (_dimension("Clarity"), _dimension("Actionability"))
+        self.dimensions = dimensions or (dimension("Clarity"), dimension("Actionability"))
         self.error = error
         self.calls: list[JudgeRuleSet] = []
 
@@ -91,7 +80,7 @@ def test_derive_rubric_uses_current_rules_and_persists_active_rubric_version(tmp
     assert deriver.calls == [DEFAULT_RULE_SET]
     assert version.version_number == 1
     assert version.is_active is True
-    assert version.dimensions == (_dimension("Clarity"), _dimension("Actionability"))
+    assert version.dimensions == (dimension("Clarity"), dimension("Actionability"))
     assert service.get_active_rubric_version() == version
     assert service.list_rubric_versions() == (version,)
 
@@ -109,8 +98,8 @@ def test_create_rubric_version_is_immutable_and_activation_switches_active(tmp_p
     original_snapshot = service.get_rubric_version(original.id)
 
     edited_dimensions = (
-        _dimension("Clarity", descriptor="Updated clarity descriptor", prefix="Edited"),
-        _dimension("Scope", descriptor="Scope descriptor"),
+        dimension("Clarity", descriptor="Updated clarity descriptor", prefix="Edited"),
+        dimension("Scope", descriptor="Scope descriptor"),
     )
     created = service.create_rubric_version(edited_dimensions)
 
@@ -141,15 +130,15 @@ def test_create_rubric_version_is_immutable_and_activation_switches_active(tmp_p
 def test_derive_rubric_creates_next_version_and_activates_it(tmp_path: Path) -> None:
     service, deriver, _ = _service(tmp_path)
     first = service.derive_rubric()
-    edited = service.create_rubric_version((_dimension("Scope"),))
+    edited = service.create_rubric_version((dimension("Scope"),))
     service.activate_rubric_version(edited.id)
-    deriver.dimensions = (_dimension("Specificity"), _dimension("Verification"))
+    deriver.dimensions = (dimension("Specificity"), dimension("Verification"))
 
     derived = service.derive_rubric()
 
     assert derived.version_number == 3
     assert derived.is_active is True
-    assert derived.dimensions == (_dimension("Specificity"), _dimension("Verification"))
+    assert derived.dimensions == (dimension("Specificity"), dimension("Verification"))
     assert [version.is_active for version in service.list_rubric_versions()] == [False, False, True]
     assert service.get_rubric_version(first.id).dimensions == first.dimensions
 
@@ -170,7 +159,7 @@ def test_get_and_activate_unknown_version_raise_readable_error_and_keep_active(t
     "dimensions",
     [
         (),
-        (_dimension(), _dimension(name="Clarity")),
+        (dimension(), dimension(name="Clarity")),
     ],
 )
 def test_create_rubric_version_rejects_invalid_dimensions_without_persisting(tmp_path: Path, dimensions: tuple[RubricDimension, ...]) -> None:
@@ -210,7 +199,7 @@ def test_failed_model_call_surfaces_error_and_does_not_corrupt_active_rubric_ver
     deriver = _FakeRubricDeriver()
     service, deriver, _ = _service(tmp_path, deriver=deriver)
     first = service.derive_rubric()
-    second = service.create_rubric_version((_dimension("Scope"),))
+    second = service.create_rubric_version((dimension("Scope"),))
     active_before = service.activate_rubric_version(first.id)
     versions_before = service.list_rubric_versions()
     deriver.error = expected_error
@@ -279,7 +268,7 @@ def test_dimension_validation_normalizes_and_requires_ten_anchors() -> None:
     with pytest.raises(RubricValidationError, match="exactly 10 anchors"):
         RubricDimension(name="Clarity", descriptor="Clear", anchors=("1", "2"))
     with pytest.raises(RubricValidationError, match="must not be empty"):
-        RubricDimension(name=" ", descriptor="Clear", anchors=_anchors("Clarity"))
+        RubricDimension(name=" ", descriptor="Clear", anchors=anchors("Clarity"))
     with pytest.raises(RubricValidationError, match="anchor 4 must not be empty"):
         RubricDimension(name="Clarity", descriptor="Clear", anchors=(*(f"{i}" for i in range(3)), " ", *(f"{i}" for i in range(5, 11))))
 
@@ -288,4 +277,4 @@ def test_rubric_version_requires_unique_non_empty_dimensions() -> None:
     with pytest.raises(RubricValidationError, match="at least one quality dimension"):
         RubricVersion(id=1, version_number=1, dimensions=(), is_active=True, created_at=datetime(2026, 1, 1, tzinfo=UTC))
     with pytest.raises(RubricValidationError, match="duplicates"):
-        validate_dimensions((_dimension("Clarity"), _dimension("clarity")))
+        validate_dimensions((dimension("Clarity"), dimension("clarity")))
