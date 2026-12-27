@@ -12,7 +12,7 @@ The project currently reviews and refines **Real Project Board Items** using one
 
 ## Decision Drivers
 
-- Keep the existing review and refinement workflows and dashboard focused and unchanged.
+- Keep the existing review and refinement workflows and dashboard focused and behaviorally unchanged.
 - Provide visual feedback through a web interface early, while keeping a backend service interface reusable for a future CLI.
 - Keep generated items, grades, triages, runs, experiments, and artifacts queryable and relatable.
 - Anticipate both real and synthetic **Provenance** in the storage model.
@@ -30,10 +30,10 @@ Chosen option: "Separate vertical with SQLite persistence", because it isolates 
 
 ### Consequences
 
-- Good, because the existing CLI and dashboard remain untouched and the vertical can evolve independently.
+- Good, because the existing CLI and dashboard behavior remains unchanged and the vertical can evolve independently.
 - Good, because SQLite keeps generated items, grades, triages, runs, experiments, and serialized **Triager** artifacts in one place with migrations.
 - Good, because the service interface remains the contract a later CLI can wrap.
-- Bad, because the vertical must add its own web sub-app plumbing (route namespace, static page, error handling, run progress streaming).
+- Bad, because the vertical must add its own web sub-app plumbing (route namespace, static page, error handling, run progress streaming), even where shared HTTP conventions are reused.
 - Bad, because storing all records and serialized artifacts in SQLite may need revisiting if data volume grows substantially.
 
 ## Pros and Cons of the Options
@@ -59,3 +59,5 @@ Chosen option: "Separate vertical with SQLite persistence", because it isolates 
 ## More Information
 
 Tracked by spec issue #19. Domain vocabulary is defined in `docs/GLOSSARY.md`.
+
+**Amendment (issue #21):** the existing dashboard's routes, payloads, and behavior remain unchanged, but the reusable HTTP conventions (cross-origin guard, error envelope, SSE framing) were extracted into `src/project_planner/web/conventions.py` so the new vertical can reuse them without sharing routes, UI state, or services.

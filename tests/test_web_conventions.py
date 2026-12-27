@@ -1,0 +1,102 @@
+"""Tests for HTTP conventions reusable by another web route namespace."""
+
+from __future__ import annotations
+
+import json
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from project_planner.llm import LLMConfigError
+from project_planner.web.conventions import (
+    call_backend,
+    cross_origin_guard,
+    install_error_handlers,
+    sse_event,
+    sse_response,
+)
+
+
+def _test_app(*, fallback_code: str = "request_failed") -> FastAPI:
+    app = FastAPI()
+    install_error_handlers(app)
+
+    @app.post("/actions", dependencies=[Depends(cross_origin_guard(message="Actions must come from the dashboard."))])
+    def action() -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.get("/failure")
+    def failure() -> dict[str, bool]:
+        return call_backend(lambda: _raise(LLMConfigError("LLM_TRIAGER_MODEL is not set.")), fallback_code=fallback_code)
+
+    @app.get("/unexpected")
+    def unexpected() -> dict[str, bool]:
+        return call_backend(lambda: _raise(RuntimeError("provider down")), fallback_code=fallback_code)
+
+    @app.get("/events")
+    def events() -> object:
+        return sse_response(iter([sse_event("progress", {"step": 1}), sse_event("done", {"ok": True})]))
+
+    return app
+
+
+def _raise(error: Exception) -> dict[str, bool]:
+    raise error
+
+
+def test_cross_origin_guard_allows_same_origin_and_rejects_cross_site_requests() -> None:
+    client = TestClient(_test_app())
+
+    same_origin = client.post("/actions", headers={"Sec-Fetch-Site": "same-origin"})
+    direct_navigation = client.post("/actions", headers={"Sec-Fetch-Site": "none"})
+    direct = client.post("/actions")
+    cross_site = client.post("/actions", headers={"Sec-Fetch-Site": "cross-site"})
+
+    assert same_origin.status_code == 200
+    assert direct_navigation.status_code == 200
+    assert direct.status_code == 200
+    assert cross_site.status_code == 403
+    assert cross_site.json() == {"error": {"code": "cross_origin", "message": "Actions must come from the dashboard.", "hint": ""}}
+
+
+def test_call_backend_maps_known_and_unexpected_errors_to_readable_envelopes() -> None:
+    client = TestClient(_test_app())
+
+    known = client.get("/failure")
+    unexpected = client.get("/unexpected")
+
+    assert known.status_code == 503
+    assert known.json() == {"error": {"code": "llm_config", "message": "LLM_TRIAGER_MODEL is not set.", "hint": ""}}
+    assert unexpected.status_code == 502
+    assert unexpected.json() == {"error": {"code": "request_failed", "message": "RuntimeError: provider down", "hint": ""}}
+
+
+def test_install_error_handlers_keeps_json_envelope_for_http_errors() -> None:
+    app = _test_app()
+
+    @app.get("/missing")
+    def missing() -> None:
+        raise HTTPException(status_code=404, detail="Not there")
+
+    response = TestClient(app).get("/missing")
+
+    assert response.status_code == 404
+    assert response.json() == {"error": {"code": "http_error", "message": "Not there", "hint": ""}}
+
+
+def test_sse_helpers_frame_events_and_set_stream_headers() -> None:
+    assert sse_event("progress", {"step": 1}) == 'event: progress\ndata: {"step": 1}\n\n'
+
+    response = TestClient(_test_app()).get("/events")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"
+    events: list[tuple[str, dict[str, object]]] = []
+    for block in response.text.strip().split("\n\n"):
+        lines = block.splitlines()
+        name = lines[0].removeprefix("event:").strip()
+        data = json.loads("\n".join(line.removeprefix("data:").strip() for line in lines[1:]))
+        events.append((name, data))
+    assert events == [("progress", {"step": 1}), ("done", {"ok": True})]
