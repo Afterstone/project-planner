@@ -418,8 +418,8 @@ model and sampling context metadata, **Rubric Versions**, and their quality dime
 (descriptors plus 1–10 anchors), plus persisted independent **Grading** results and their
 per-dimension scores, feedback, **Format Adherence**, and **Rubric Version** reference, persisted
 **Triage** results with their per-dimension scores and feedback, **Rubric Version** reference, and
-baseline artifact marker, and persisted **Runs** with status, progress, timestamps,
-configuration, and readable errors.
+artifact reference, serialized optimized **Triager** programs stored with **Experiments**, and
+persisted **Runs** with status, progress, timestamps, configuration, results, and readable errors.
 Set `TRAINING_DATABASE_URL` to use another SQLite file.
 
 `TrainingService` in `training/service.py` is the single application service facade (kept
@@ -475,18 +475,28 @@ The **Dataset** view lets you:
   are stored on the **Experiment**, and the **Dataset** view shows selected **Training Examples**,
   split membership, and comparability between **Experiments** using matching or different
   splits. Per ADR-0002, an item may appear in different splits across different **Experiments**.
+- Start a background optimization **Run** for an **Experiment** with a pluggable **Optimizer**
+  (GEPA by default, BootstrapFewShot baseline) over the **Experiment**'s train split using the
+  **Triager** role model (`LLM_TRIAGER_*`). Progress streams over Server-Sent Events, failure
+  states are persisted with readable errors, and the optimized **Triager** program is serialized
+  and stored in SQLite with the **Experiment**. Validation and test metrics report per-dimension
+  MAE as the primary metric, aggregate rank correlation and **Format Adherence** accuracy as
+  diagnostics, and stored textual feedback that is displayed but not automatically scored. The
+  comparison view shows metrics, split comparability, artifact metadata, and optimization Run
+  status/progress.
 
 The **Triage** view lets you:
 
 - Enter a **Project Board Item**'s title, description, and **Item Type** and evaluate it
-  against the active **Rubric Version** with the baseline **Triager** program, which uses the
-  **Triager** role model (`LLM_TRIAGER_*`).
+  against the active **Rubric Version** with the baseline **Triager** program (which uses the
+  **Triager** role model `LLM_TRIAGER_*`), or select an **Experiment**'s optimized **Triager**
+  artifact.
 - Run one predictor per **Rubric** dimension in parallel and see each dimension's 1–10 score,
   feedback, **Format Adherence** pass/fail when the **Item Type** has an expected writing form
   (such as **User Story**), and the temporary unweighted aggregate score.
-- Persist each **Triage** result with its **Rubric Version** and baseline artifact reference,
-  then reload the history after a page refresh, with readable errors for missing rubric or
-  configuration problems. A single persisted result is also available from
+- Persist each **Triage** result with its **Rubric Version** and selected artifact reference,
+  then reload the history after a page refresh, with readable errors for missing rubric,
+  artifact, or configuration problems. A single persisted result is also available from
   `GET /training/api/triage/{id}`.
 
 Training API endpoints (mounted under `/training`):
@@ -498,7 +508,8 @@ Training API endpoints (mounted under `/training`):
 | `POST /training/api/rubric/versions` | Save edited dimensions as a new immutable **Rubric Version** |
 | `POST /training/api/rubric/versions/{id}/activate` | Make a **Rubric Version** active |
 | `GET /training/api/triage` | Persisted **Triage** history |
-| `POST /training/api/triage` | Evaluate a **Project Board Item** against the active **Rubric Version** and persist the **Triage** |
+| `GET /training/api/triage/artifacts` | Selectable baseline and optimized **Triager** artifacts |
+| `POST /training/api/triage` | Evaluate a **Project Board Item** against the active **Rubric Version** with the selected artifact and persist the **Triage** |
 | `GET /training/api/triage/{id}` | Retrieve one persisted **Triage** result |
 | `GET /training/api/generation` | Persisted generation **Runs** and **Synthetic Project Board Items** |
 | `POST /training/api/generation/runs` | Configure sampling and start a background generation **Run** |
@@ -517,3 +528,8 @@ Training API endpoints (mounted under `/training`):
 | `POST /training/api/experiments` | Dynamically select, resolve a stratified split, and persist an **Experiment** |
 | `GET /training/api/experiments/{id}` | Retrieve one persisted **Experiment** |
 | `GET /training/api/experiments/{id}/examples` | Retrieve the selected **Training Examples** resolved into one **Experiment**, including split membership |
+| `GET /training/api/experiments/{id}/artifact` | Retrieve one **Experiment**'s serialized optimized **Triager** artifact metadata and program |
+| `GET /training/api/optimization-runs` | List persisted optimization **Runs**, optionally filtered by `experiment_id` |
+| `POST /training/api/experiments/{id}/optimization-runs` | Start a background optimization **Run** for an **Experiment** |
+| `GET /training/api/optimization-runs/{id}` | Retrieve one persisted optimization **Run** with metrics and artifact metadata |
+| `GET /training/api/optimization-runs/{id}/stream` | Server-Sent Events stream of optimization **Run** progress (`progress`, `done`, `failed`) |

@@ -305,6 +305,7 @@
             <label>
               Optimizer settings (JSON)
               <input id="experiment-optimizer-settings" name="optimizer_settings" type="text" value='{"optimizer":"gepa"}' />
+              <span class="field-hint">Use gepa (default) or bootstrap_few_shot (baseline). Optimization uses the Triager role model on the Experiment's train split.</span>
             </label>
             <div class="actions dataset-filter-actions">
               <button id="run-selection-button" type="button">Run selection</button>
@@ -326,7 +327,7 @@
           <div class="section-head">
             <div>
               <h2 id="experiments-heading">Experiments</h2>
-              <p class="muted">Split membership is dynamic per Experiment. Matching splits are comparable; Experiments using different splits are marked as not directly comparable.</p>
+              <p class="muted">Split membership is dynamic per Experiment. Matching splits are comparable; Experiments using different splits are marked as not directly comparable. Start an optimization Run to train an optimized Triager artifact, view per-dimension MAE, rank correlation, Format Adherence accuracy, and stored textual feedback, then select its artifact in Triage.</p>
             </div>
           </div>
           <div id="experiments-comparability" class="muted"></div>
@@ -352,7 +353,7 @@
         <section class="panel toolbar-panel" aria-labelledby="triage-heading">
           <div>
             <h2 id="triage-heading">Triage workbench</h2>
-            <p class="muted">Evaluate a Project Board Item against the active Rubric Version with the baseline Triager program.</p>
+            <p class="muted">Evaluate a Project Board Item against the active Rubric Version with the baseline Triager program or an Experiment's optimized Triager artifact.</p>
           </div>
           <span id="triage-rubric-badge" class="badge">No active Rubric Version</span>
         </section>
@@ -378,6 +379,13 @@
                 <option value="change_request"></option>
                 <option value="issue"></option>
               </datalist>
+            </label>
+            <label>
+              Triager artifact
+              <select id="triage-artifact" name="artifact_ref">
+                <option value="baseline">Baseline Triager</option>
+              </select>
+              <span class="field-hint">Select the baseline Triager program or an Experiment's optimized artifact.</span>
             </label>
             <div class="actions">
               <button id="triage-submit-button" class="primary" type="submit">Run Triage</button>

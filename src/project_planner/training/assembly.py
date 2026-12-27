@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 
+import dspy
+
 from project_planner.config import Settings
 from project_planner.judge_rules import JudgeRuleSet, load_rule_set
 from project_planner.llm import build_role_lm
@@ -36,15 +38,20 @@ class TrainingAssembly:
                     return load_rule_set(settings.judge_rules_file)
 
                 strong_model = (settings.role_llm("strong").model or "").strip() or "<unset>"
+
+                def triager_lm() -> dspy.LM:
+                    return build_role_lm("triager", settings)
+
                 self._service = TrainingService(
                     database_url=settings.training_database_url,
                     rubric_deriver=LLMRubricDeriver(lm_factory=lambda: build_role_lm("strong", settings)),
                     rules_loader=load_rules,
-                    triager=BaselineTriager(lm_factory=lambda: build_role_lm("triager", settings)),
+                    triager=BaselineTriager(lm_factory=triager_lm),
                     generator=LLMSyntheticItemGenerator(
                         model_name=strong_model,
                         lm_factory=lambda: build_role_lm("strong", settings),
                     ),
                     grader=StrongGrader(lm_factory=lambda: build_role_lm("strong", settings)),
+                    triager_lm_factory=triager_lm,
                 )
             return self._service

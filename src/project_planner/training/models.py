@@ -27,6 +27,7 @@ __all__ = [
     "GRADING_RUN_KIND",
     "MAX_SCORE",
     "MIN_SCORE",
+    "OPTIMIZATION_RUN_KIND",
     "Experiment",
     "GradingDimensionResult",
     "GradingEvaluation",
@@ -62,6 +63,7 @@ MAX_SCORE = 10
 BASELINE_TRIAGER_ARTIFACT = "baseline"
 GENERATION_RUN_KIND = "generation"
 GRADING_RUN_KIND = "grading"
+OPTIMIZATION_RUN_KIND = "optimization"
 DEFAULT_TARGET_GRADE_TOLERANCE = 1.0
 LOW_BAND_EXCLUSIVE_UPPER_BOUND = 4.0
 MEDIUM_BAND_EXCLUSIVE_UPPER_BOUND = 8.0
@@ -155,6 +157,11 @@ class Run:
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    result: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if self.result is not None:
+            object.__setattr__(self, "result", _freeze(self.result))
 
     @property
     def fraction_complete(self) -> float:
@@ -695,12 +702,15 @@ class Experiment:
     metrics: Mapping[str, Any]
     triager_artifact: str | None
     created_at: datetime
+    triager_program: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "selection_criteria", _freeze(self.selection_criteria))
         object.__setattr__(self, "split_criteria", _freeze(self.split_criteria))
         object.__setattr__(self, "optimizer_settings", _freeze(self.optimizer_settings))
         object.__setattr__(self, "metrics", _freeze(self.metrics))
+        if self.triager_program is not None:
+            object.__setattr__(self, "triager_program", _freeze(self.triager_program))
         if not isinstance(self.split, SplitMembership):
             raise TypeError("Experiment split must be a SplitMembership.")
 

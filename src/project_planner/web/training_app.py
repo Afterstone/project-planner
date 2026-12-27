@@ -17,11 +17,13 @@ from fastapi.staticfiles import StaticFiles
 
 from project_planner.config import Settings, get_settings
 from project_planner.training import (
+    BASELINE_TRIAGER_ARTIFACT,
     ExperimentNotFoundError,
     ExperimentValidationError,
     GenerationValidationError,
     GradingValidationError,
     NoActiveRubricVersionError,
+    OptimizationValidationError,
     Provenance,
     QualityBand,
     RubricValidationError,
@@ -33,6 +35,7 @@ from project_planner.training import (
     SelectionValidationError,
     TrainingAssembly,
     TrainingService,
+    TriagerArtifactNotFoundError,
     TriageResultNotFoundError,
     TriageValidationError,
 )
@@ -54,6 +57,7 @@ from project_planner.web.training_serialization import (
     SamplingConfigRequest,
     SelectionConfigRequest,
     TriageItemRequest,
+    serialize_artifact_metadata,
     serialize_experiment,
     serialize_grading_result,
     serialize_project_board_item,
@@ -62,6 +66,7 @@ from project_planner.web.training_serialization import (
     serialize_selection_run,
     serialize_training_example,
     serialize_triage_result,
+    serialize_triager_artifact_option,
 )
 
 __all__ = [
@@ -153,6 +158,18 @@ TRAINING_ERROR_RULES: tuple[ErrorRule, ...] = (
         "invalid_experiment",
         "Provide valid selection criteria, split ratios summing to 1, a seed, and optimizer settings.",
     ),
+    ErrorRule(
+        (OptimizationValidationError,),
+        HTTP_BAD_REQUEST,
+        "invalid_optimization",
+        "Provide a supported optimizer, valid optimizer settings, and a train split from one Rubric Version.",
+    ),
+    ErrorRule(
+        (TriagerArtifactNotFoundError,),
+        HTTP_NOT_FOUND,
+        "triager_artifact_not_found",
+        "Run optimization for an Experiment on the Dataset view, then select its artifact in Triage.",
+    ),
     *COMMON_ERROR_RULES,
 )
 
@@ -242,13 +259,29 @@ def _register_triage_routes(app: FastAPI, factory: ServiceFactory) -> None:
 
         return _call_training_backend(load)
 
+    @app.get("/api/triage/artifacts", summary="List Triager artifacts")
+    def read_triage_artifacts() -> dict[str, object]:
+        """Return the baseline **Triager** program and optimized **Experiment** artifacts."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            options = service.list_triager_artifacts()
+            return {"artifacts": [serialize_triager_artifact_option(option) for option in options]}
+
+        return _call_training_backend(load)
+
     @app.post("/api/triage", dependencies=[Depends(_reject_cross_origin)], summary="Run Triage")
     def run_triage(payload: TriageItemRequest) -> dict[str, object]:
         """Evaluate a **Project Board Item** against the active **Rubric Version**."""
 
         def run() -> dict[str, object]:
             service = factory()
-            return {"triage_result": serialize_triage_result(service.triage_item(payload.to_item()))}
+            item = payload.to_item()
+            if payload.artifact_ref.strip() == BASELINE_TRIAGER_ARTIFACT:
+                triage_result = service.triage_item(item)
+            else:
+                triage_result = service.triage_item(item, artifact_ref=payload.artifact_ref)
+            return {"triage_result": serialize_triage_result(triage_result)}
 
         return _call_training_backend(run)
 
@@ -531,6 +564,82 @@ def _register_experiment_routes(app: FastAPI, factory: ServiceFactory) -> None:
         return _call_training_backend(load)
 
 
+def _register_experiment_artifact_routes(app: FastAPI, factory: ServiceFactory) -> None:
+    @app.get("/api/experiments/{experiment_id}/artifact", summary="Get Experiment Triager artifact")
+    def read_experiment_artifact(experiment_id: int) -> dict[str, object]:
+        """Return the serialized optimized **Triager** artifact metadata and program."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            experiment = service.get_experiment(experiment_id)
+            artifact = service.get_experiment_artifact(experiment_id)
+            return {
+                "artifact": serialize_artifact_metadata(artifact, ref=experiment.triager_artifact),
+                "program": artifact.to_dict(),
+            }
+
+        return _call_training_backend(load)
+
+
+def _register_optimization_routes(app: FastAPI, factory: ServiceFactory) -> None:
+    @app.get("/api/optimization-runs", summary="List optimization Runs")
+    def read_optimization_runs(experiment_id: int | None = None) -> dict[str, object]:
+        """Return persisted optimization **Runs**, optionally for one **Experiment**."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            runs = service.list_optimization_runs(experiment_id=experiment_id)
+            return {"runs": [serialize_run(run) for run in runs]}
+
+        return _call_training_backend(load)
+
+    @app.post(
+        "/api/experiments/{experiment_id}/optimization-runs",
+        status_code=201,
+        dependencies=[Depends(_reject_cross_origin)],
+        summary="Start optimization Run",
+    )
+    def start_optimization(experiment_id: int) -> dict[str, object]:
+        """Persist and start a background optimization **Run** for an **Experiment**."""
+
+        def run() -> dict[str, object]:
+            service = factory()
+            return {"run": serialize_run(service.start_optimization(experiment_id))}
+
+        return _call_training_backend(run)
+
+    @app.get("/api/optimization-runs/{run_id}", summary="Get optimization Run")
+    def read_optimization_run(run_id: int) -> dict[str, object]:
+        """Return one persisted optimization **Run** with metrics and artifact metadata."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            return {"run": serialize_run(service.get_optimization_run(run_id))}
+
+        return _call_training_backend(load)
+
+    @app.get(
+        "/api/optimization-runs/{run_id}/stream",
+        dependencies=[Depends(_reject_cross_origin)],
+        summary="Stream optimization Run progress",
+    )
+    def stream_optimization_run(run_id: int) -> StreamingResponse:
+        """Stream optimization **Run** progress over Server-Sent Events."""
+
+        def prepare() -> Iterator[Run]:
+            service = factory()
+            return service.stream_optimization_run(run_id)
+
+        snapshots = _call_training_backend(prepare)
+        return sse_response(
+            _run_event_stream(
+                snapshots,
+                failed_code="optimization_failed",
+                failure_message="Optimization Run failed.",
+            )
+        )
+
+
 def create_training_app(settings: Settings | None = None, *, service_factory: ServiceFactory | None = None) -> FastAPI:
     """Build the training vertical's FastAPI sub-app.
 
@@ -561,5 +670,7 @@ def create_training_app(settings: Settings | None = None, *, service_factory: Se
     _register_dataset_routes(app, factory)
     _register_selection_routes(app, factory)
     _register_experiment_routes(app, factory)
+    _register_experiment_artifact_routes(app, factory)
+    _register_optimization_routes(app, factory)
     app.mount("/static", StaticFiles(directory=TRAINING_STATIC_DIR), name="static")
     return app

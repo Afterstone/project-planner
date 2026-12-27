@@ -8,6 +8,7 @@ __all__ = [
     "GenerationValidationError",
     "GradingValidationError",
     "NoActiveRubricVersionError",
+    "OptimizationValidationError",
     "RubricValidationError",
     "RubricVersionNotFoundError",
     "RunNotFoundError",
@@ -16,6 +17,7 @@ __all__ = [
     "TrainingError",
     "TriageResultNotFoundError",
     "TriageValidationError",
+    "TriagerArtifactNotFoundError",
 ]
 
 
@@ -37,6 +39,14 @@ class SelectionValidationError(TrainingError):
 
 class ExperimentValidationError(TrainingError):
     """Raised when Experiment configuration or split criteria are invalid."""
+
+
+class OptimizationValidationError(TrainingError):
+    """Raised when optimizer settings, training splits, or artifacts are invalid."""
+
+
+class TriagerArtifactNotFoundError(TrainingError):
+    """Raised when an optimized Triager artifact is requested but does not exist."""
 
 
 class RunNotFoundError(TrainingError):

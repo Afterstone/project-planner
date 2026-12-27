@@ -21,6 +21,7 @@ __all__ = [
     "ExperimentRow",
     "GradingDimensionResultRow",
     "GradingResultRow",
+    "OptimizationResultRow",
     "ProjectBoardItemRow",
     "RubricDimensionRow",
     "RubricVersionRow",
@@ -255,6 +256,19 @@ class ExperimentRow(SQLModel, table=True):
     test_item_ids: list[int] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     metrics: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     triager_artifact: str | None = Field(default=None, nullable=True)
+    triager_program: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
+
+
+class OptimizationResultRow(SQLModel, table=True):
+    """Persisted metrics and artifact metadata for one optimization **Run**."""
+
+    __tablename__ = "optimization_results"
+
+    run_id: int = Field(foreign_key="runs.id", primary_key=True, ondelete="CASCADE")
+    experiment_id: int = Field(foreign_key="experiments.id", index=True)
+    metrics: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    artifact_metadata: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
 
 

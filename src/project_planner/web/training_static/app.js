@@ -24,6 +24,9 @@ const state = {
   selectionRunExamples: {},
   experiments: [],
   experimentExamples: {},
+  optimizationRuns: [],
+  optimizationRunStreams: {},
+  triageArtifacts: [],
   profileSignature: null,
 };
 
@@ -1138,6 +1141,108 @@ function comparabilityText(experiment, experiments) {
   return `Comparable split with ${same.map(experimentLabel).join(", ")}; different split from ${different.map(experimentLabel).join(", ")} — not directly comparable.`;
 }
 
+function formatMetricValue(value) {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "number") return Number.isInteger(value) ? String(value) : value.toFixed(3);
+  return String(value);
+}
+
+function renderExperimentMetrics(experiment) {
+  const metrics = experiment.metrics || {};
+  const container = document.createElement("div");
+  container.className = "experiment-metrics";
+  const splitNames = ["validation", "test"];
+  let rendered = false;
+  for (const splitName of splitNames) {
+    const split = metrics[splitName];
+    if (!split || typeof split !== "object") continue;
+    rendered = true;
+    const perDimension = split.per_dimension_mae || {};
+    const maeParts = Object.entries(perDimension).map(([name, value]) => `${name} ${formatMetricValue(value)}`);
+    const summary = document.createElement("p");
+    summary.className = "muted synthetic-meta";
+    summary.textContent = `${splitName === "validation" ? "Validation" : "Test"} (${split.example_count ?? 0} examples) · per-dimension MAE: ${
+      maeParts.length ? maeParts.join(", ") : "—"
+    } · mean MAE: ${formatMetricValue(split.mean_mae)} · rank correlation: ${formatMetricValue(split.rank_correlation)} · Format Adherence accuracy: ${formatMetricValue(split.format_adherence_accuracy)}`;
+    container.append(summary);
+    const feedback = Array.isArray(split.feedback) ? split.feedback : [];
+    if (feedback.length > 0) {
+      const details = document.createElement("details");
+      const detailsSummary = document.createElement("summary");
+      detailsSummary.textContent = `${splitName === "validation" ? "Validation" : "Test"} textual feedback (stored, not automatically scored)`;
+      const list = document.createElement("ul");
+      for (const record of feedback) {
+        const entry = document.createElement("li");
+        const dimensionText = (record.dimensions || [])
+          .map((dimension) => `${dimension.name}: ${dimension.score}/10 (grade ${dimension.grade_score}) — ${dimension.feedback || "No feedback"}`)
+          .join(" | ");
+        entry.textContent = `${record.title || `Item #${record.item_id}`}: ${dimensionText}`;
+        list.append(entry);
+      }
+      details.append(detailsSummary, list);
+      container.append(details);
+    }
+  }
+  if (!rendered) {
+    const empty = document.createElement("p");
+    empty.className = "muted synthetic-meta";
+    empty.textContent = "No optimization metrics yet. Start an optimization Run to evaluate this Experiment on its validation and test splits.";
+    container.append(empty);
+  }
+  return container;
+}
+
+function renderArtifactMetadata(experiment) {
+  const metadata = experiment.artifact_metadata;
+  if (!metadata) return null;
+  const dimensions = (metadata.dimensions || []).map((dimension) => `${dimension.name} (${dimension.demo_count} demos)`).join(", ");
+  const trainedAt = metadata.metadata && metadata.metadata.trained_at ? formatDate(metadata.metadata.trained_at) : "—";
+  const info = document.createElement("p");
+  info.className = "muted synthetic-meta artifact-metadata";
+  info.textContent = `Triager artifact: ${metadata.ref || experiment.triager_artifact || "—"} · optimizer ${metadata.optimizer || "—"} · schema v${
+    metadata.schema_version ?? "—"
+  } · Rubric Version #${metadata.rubric_version_id ?? "—"} · dimensions: ${dimensions || "—"} · trained ${trainedAt}`;
+  return info;
+}
+
+function experimentOptimizationRuns(experimentId) {
+  return (state.optimizationRuns || []).filter((run) => (run.config || {}).experiment_id === experimentId);
+}
+
+function renderExperimentOptimizationStatus(experiment) {
+  const runs = experimentOptimizationRuns(experiment.id);
+  const container = document.createElement("div");
+  container.className = "experiment-optimization";
+  const header = document.createElement("div");
+  header.className = "dimension-head";
+  const label = document.createElement("span");
+  const latest = runs.length > 0 ? runs[runs.length - 1] : null;
+  label.textContent = latest
+    ? `Latest optimization Run #${latest.id}: ${runStatusLabel(latest.status)} · ${
+        (latest.progress && latest.progress.completed) || 0
+      } / ${(latest.progress && latest.progress.total) || 0}`
+    : "No optimization Runs yet";
+  header.append(label);
+  if (latest) header.append(createBadge(runStatusLabel(latest.status), runStatusVariant(latest.status)));
+  container.append(header);
+  if (latest && latest.error) {
+    const error = document.createElement("p");
+    error.className = "muted synthetic-meta";
+    error.textContent = `Optimization error: ${latest.error}`;
+    container.append(error);
+  }
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const optimize = document.createElement("button");
+  optimize.type = "button";
+  optimize.textContent = latest && isActiveRunStatus(latest.status) ? "Optimization running…" : "Run optimization";
+  optimize.disabled = Boolean(latest && isActiveRunStatus(latest.status));
+  optimize.addEventListener("click", () => startOptimization(experiment.id));
+  actions.append(optimize);
+  container.append(actions);
+  return container;
+}
+
 function renderExperiments() {
   if (!els.experimentsList) return;
   els.experimentsList.replaceChildren();
@@ -1188,18 +1293,98 @@ function renderExperiments() {
       null,
       2,
     );
-    card.append(head, summary, comparability, splitIds, selected, criteria);
+    card.append(
+      head,
+      summary,
+      comparability,
+      splitIds,
+      selected,
+      criteria,
+      renderExperimentOptimizationStatus(experiment),
+      renderExperimentMetrics(experiment),
+    );
+    const artifactMetadata = renderArtifactMetadata(experiment);
+    if (artifactMetadata) card.append(artifactMetadata);
     els.experimentsList.append(card);
   }
 }
 
+function closeOptimizationRunStream(runId) {
+  const stream = state.optimizationRunStreams[runId];
+  if (stream) {
+    stream.close();
+    delete state.optimizationRunStreams[runId];
+  }
+}
+
+function attachOptimizationStream(runId) {
+  if (typeof EventSource === "undefined") return;
+  if (state.optimizationRunStreams[runId]) return;
+  const stream = new EventSource(apiUrl(`api/optimization-runs/${runId}/stream`));
+  state.optimizationRunStreams[runId] = stream;
+
+  const updateRunFromEvent = (event) => {
+    let payload;
+    try {
+      payload = JSON.parse(event.data);
+    } catch {
+      return null;
+    }
+    if (payload && payload.run) {
+      const nextRuns = (state.optimizationRuns || []).filter((run) => run.id !== payload.run.id);
+      state.optimizationRuns = [...nextRuns, payload.run];
+      renderExperiments();
+    }
+    return payload;
+  };
+
+  stream.addEventListener("progress", (event) => {
+    updateRunFromEvent(event);
+  });
+  stream.addEventListener("done", (event) => {
+    updateRunFromEvent(event);
+    closeOptimizationRunStream(runId);
+    loadExperiments().catch(showError);
+    loadTriageArtifacts().catch(showError);
+  });
+  stream.addEventListener("failed", (event) => {
+    const payload = updateRunFromEvent(event);
+    if (payload && payload.error) {
+      showError(new ApiError(payload.error.message, payload.error.hint, payload.error.code));
+    }
+    closeOptimizationRunStream(runId);
+    loadExperiments().catch(showError);
+  });
+}
+
+async function startOptimization(experimentId) {
+  clearError();
+  setBusy(true);
+  try {
+    const data = await requestJson(`api/experiments/${experimentId}/optimization-runs`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    const run = data.run;
+    state.optimizationRuns = [...(state.optimizationRuns || []).filter((candidate) => candidate.id !== run.id), run];
+    renderExperiments();
+    attachOptimizationStream(run.id);
+  } catch (error) {
+    showError(error);
+  } finally {
+    setBusy(false);
+  }
+}
+
 async function loadExperiments() {
-  const [experimentData, selectionData] = await Promise.all([
+  const [experimentData, selectionData, optimizationData] = await Promise.all([
     requestJson("api/experiments"),
     requestJson("api/selection-runs"),
+    requestJson("api/optimization-runs"),
   ]);
   state.experiments = experimentData.experiments || [];
   state.selectionRuns = selectionData.selection_runs || [];
+  state.optimizationRuns = optimizationData.runs || [];
   const [selectionExamplePairs, experimentExamplePairs] = await Promise.all([
     Promise.all(
       state.selectionRuns.map(async (run) => [run.id, (await requestJson(`api/selection-runs/${run.id}/examples`)).examples || []]),
@@ -1213,6 +1398,9 @@ async function loadExperiments() {
   renderExperiments();
   renderSelectionRuns();
   renderDataset();
+  for (const run of state.optimizationRuns) {
+    if (isActiveRunStatus(run.status)) attachOptimizationStream(run.id);
+  }
 }
 
 function optionalPositiveInteger(input) {
@@ -1416,6 +1604,9 @@ function switchView(viewName) {
     ensureSamplingProfiles();
     loadGrading().catch(showError);
   }
+  if (normalized === "triage") {
+    loadTriageArtifacts().catch(showError);
+  }
   if (normalized === "dataset") {
     renderDatasetRubricOptions();
     loadExperiments().catch(showError);
@@ -1450,6 +1641,32 @@ async function loadTriage() {
   renderTriage();
 }
 
+function renderTriageArtifacts() {
+  if (!els.triageArtifact) return;
+  const previous = els.triageArtifact.value || "baseline";
+  els.triageArtifact.replaceChildren();
+  const artifacts =
+    state.triageArtifacts && state.triageArtifacts.length > 0
+      ? state.triageArtifacts
+      : [{ ref: "baseline", kind: "baseline", label: "Baseline Triager", rubric_version_id: null, optimizer: null }];
+  for (const artifact of artifacts) {
+    const option = document.createElement("option");
+    option.value = artifact.ref;
+    const rubricText = artifact.rubric_version_id ? ` · Rubric Version #${artifact.rubric_version_id}` : "";
+    option.textContent = `${artifact.label}${rubricText}`;
+    els.triageArtifact.append(option);
+  }
+  if ([...els.triageArtifact.options].some((option) => option.value === previous)) {
+    els.triageArtifact.value = previous;
+  }
+}
+
+async function loadTriageArtifacts() {
+  const data = await requestJson("api/triage/artifacts");
+  state.triageArtifacts = data.artifacts || [];
+  renderTriageArtifacts();
+}
+
 async function submitTriage(event) {
   event.preventDefault();
   clearError();
@@ -1459,6 +1676,7 @@ async function submitTriage(event) {
       title: els.triageTitle.value,
       description: els.triageDescription.value,
       item_type: els.triageItemType.value,
+      artifact_ref: els.triageArtifact ? els.triageArtifact.value || "baseline" : "baseline",
     };
     const data = await requestJson("api/triage", { method: "POST", body: JSON.stringify(payload) });
     const result = data.triage_result;
@@ -1522,6 +1740,7 @@ function init() {
   els.triageTitle = document.getElementById("triage-title");
   els.triageDescription = document.getElementById("triage-description");
   els.triageItemType = document.getElementById("triage-item-type");
+  els.triageArtifact = document.getElementById("triage-artifact");
   els.triageResult = document.getElementById("triage-result");
   els.triageHistory = document.getElementById("triage-history");
   els.samplingForm = document.getElementById("sampling-form");
@@ -1604,6 +1823,7 @@ function init() {
 
   loadRubric().catch(showError);
   loadTriage().catch(showError);
+  loadTriageArtifacts().catch(showError);
   loadGeneration().catch(showError);
   loadGrading().catch(showError);
   loadDataset().catch(showError);
