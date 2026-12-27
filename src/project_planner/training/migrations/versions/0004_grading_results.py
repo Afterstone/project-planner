@@ -19,6 +19,9 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # Clean up a batch-mode temp table left by a previously failed upgrade.
+    op.execute("DROP TABLE IF EXISTS _alembic_tmp_runs")
+
     with op.batch_alter_table("runs") as batch_op:
         batch_op.alter_column("rubric_version_id", existing_type=sa.Integer(), nullable=True)
 
