@@ -440,29 +440,25 @@ def test_post_triage_rejects_cross_site_requests_and_blank_input_with_readable_e
     assert service.triage_calls == []
 
 
-def test_get_triage_returns_active_rubric_version_and_persisted_results() -> None:
-    active = _version(1, 1, active=True)
+def test_get_triage_returns_persisted_results() -> None:
     first = _triage_result(1)
     second = _triage_result(2)
-    service = _FakeTrainingService((active,))
+    service = _FakeTrainingService((_version(1, 1, active=True),))
     service.triage_results = [first, second]
 
     response = _client(service).get("/api/triage")
 
     assert response.status_code == 200
-    assert response.json() == {
-        "active_version": _serialized(active),
-        "results": [_serialized_triage(first), _serialized_triage(second)],
-    }
+    assert response.json() == {"results": [_serialized_triage(first), _serialized_triage(second)]}
 
 
-def test_get_triage_returns_no_active_rubric_version_when_rubric_not_configured() -> None:
+def test_get_triage_returns_empty_history_before_first_triage() -> None:
     service = _FakeTrainingService()
 
     response = _client(service).get("/api/triage")
 
     assert response.status_code == 200
-    assert response.json() == {"active_version": None, "results": []}
+    assert response.json() == {"results": []}
 
 
 def test_get_single_triage_result_and_map_not_found_error() -> None:

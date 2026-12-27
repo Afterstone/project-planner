@@ -11,6 +11,7 @@ from rubric_dimension_helpers import dimension
 
 from project_planner.judge_rules import JudgeRuleSet
 from project_planner.llm import LLMConfigError
+from project_planner.llm_response import LLMResponseError
 from project_planner.training import (
     BASELINE_TRIAGER_ARTIFACT,
     BaselineTriager,
@@ -174,7 +175,7 @@ def test_triage_reorders_results_to_match_active_rubric_and_rejects_mismatched_e
         failing_service = _service(failure_dir, triager=invalid_triager)
         _active_rubric(failing_service, dimension("Clarity"))
         item_type = "user_story" if isinstance(invalid_triager, _MissingFormatTriager) else "issue"
-        with pytest.raises(TriageValidationError):
+        with pytest.raises(LLMResponseError):
             failing_service.triage_item(TriageItem(title="Title", description="Body", item_type=item_type))
         assert failing_service.list_triage_results() == ()
 
@@ -184,6 +185,19 @@ def test_triage_configuration_or_predictor_failure_does_not_persist_a_result(tmp
         raise LLMConfigError("Triager LLM role: LLM_TRIAGER_MODEL is not set.")
 
     service = _service(tmp_path, triager=BaselineTriager(lm_factory=failing_lm_factory))  # type: ignore[arg-type]
+    _active_rubric(service, dimension("Clarity"))
+
+    with pytest.raises(LLMConfigError, match="LLM_TRIAGER_MODEL is not set"):
+        service.triage_item(TriageItem(title="Title", description="Body", item_type="issue"))
+
+    assert service.list_triage_results() == ()
+
+
+def test_direct_service_without_configured_triager_reports_readable_config_error(tmp_path: Path) -> None:
+    service = TrainingService(
+        database_url=f"sqlite:///{tmp_path / 'training.db'}",
+        rubric_deriver=_UnusedRubricDeriver(),
+    )
     _active_rubric(service, dimension("Clarity"))
 
     with pytest.raises(LLMConfigError, match="LLM_TRIAGER_MODEL is not set"):

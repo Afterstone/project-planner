@@ -165,17 +165,18 @@ class BaselineTriager:
         predictors: list[tuple[RubricDimension, DimensionPredictor]] = [
             (dimension, self._predictor_factory(dimension)) for dimension in rubric_version.dimensions
         ]
-        format_predictor = self._ensure_format_predictor() if expected_form is not None else None
+        format_setup = (self._ensure_format_predictor(), expected_form) if expected_form is not None else None
         dimension_kwargs = {"title": item.title, "description": item.description, "item_type": item.item_type}
-        worker_count = len(predictors) + (1 if format_predictor is not None else 0)
+        worker_count = len(predictors) + (1 if format_setup is not None else 0)
         with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="project-planner-triage") as executor:
             dimension_futures = [
                 (dimension, executor.submit(_invoke_predictor, cast("Callable[..., object]", predictor), dimension_kwargs, lm))
                 for dimension, predictor in predictors
             ]
             format_future = None
-            if format_predictor is not None and expected_form is not None:
-                format_kwargs = {**dimension_kwargs, "expected_form": expected_form}
+            if format_setup is not None:
+                format_predictor, format_expected_form = format_setup
+                format_kwargs = {**dimension_kwargs, "expected_form": format_expected_form}
                 format_future = executor.submit(
                     _invoke_predictor,
                     cast("Callable[..., object]", format_predictor),

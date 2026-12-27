@@ -10,6 +10,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session
 
 from project_planner.judge_rules import JudgeRuleSet, load_rule_set
+from project_planner.llm import LLMConfigError
 from project_planner.llm_response import LLMResponseError
 from project_planner.training.db import (
     RubricDimensionRow,
@@ -23,7 +24,6 @@ from project_planner.training.errors import (
     RubricValidationError,
     RubricVersionNotFoundError,
     TriageResultNotFoundError,
-    TriageValidationError,
 )
 from project_planner.training.models import (
     BASELINE_TRIAGER_ARTIFACT,
@@ -38,7 +38,7 @@ from project_planner.training.models import (
     validate_dimensions,
 )
 from project_planner.training.rubric_model import RubricDeriver
-from project_planner.training.triager import BaselineTriager, Triager
+from project_planner.training.triager import Triager
 
 __all__ = ["TrainingService"]
 
@@ -50,10 +50,10 @@ _TRIAGE_ID = cast(Any, TriageResultRow.id)
 _TRIAGE_DIMENSIONS = cast(Any, TriageResultRow.dimensions)
 
 
-def _persisted_id(row: RubricVersionRow) -> int:
-    if row.id is None:  # pragma: no cover - persisted rows always have an id
-        raise RuntimeError("Persisted Rubric Version is missing its id.")
-    return row.id
+def _persisted_id(row_id: int | None, *, label: str) -> int:
+    if row_id is None:  # pragma: no cover - persisted rows always have an id
+        raise RuntimeError(f"Persisted {label} is missing its id.")
+    return row_id
 
 
 def _version_from_row(row: RubricVersionRow) -> RubricVersion:
@@ -62,18 +62,12 @@ def _version_from_row(row: RubricVersionRow) -> RubricVersion:
         for dimension in sorted(row.dimensions, key=lambda item: item.position)
     )
     return RubricVersion(
-        id=_persisted_id(row),
+        id=_persisted_id(row.id, label="Rubric Version"),
         version_number=row.version_number,
         dimensions=dimensions,
         is_active=row.is_active,
         created_at=row.created_at,
     )
-
-
-def _persisted_triage_id(row: TriageResultRow) -> int:
-    if row.id is None:  # pragma: no cover - persisted rows always have an id
-        raise RuntimeError("Persisted Triage result is missing its id.")
-    return row.id
 
 
 def _triage_from_row(row: TriageResultRow) -> TriageResult:
@@ -82,7 +76,7 @@ def _triage_from_row(row: TriageResultRow) -> TriageResult:
         for dimension in sorted(row.dimensions, key=lambda item: item.position)
     )
     return TriageResult(
-        id=_persisted_triage_id(row),
+        id=_persisted_id(row.id, label="Triage result"),
         title=row.title,
         description=row.description,
         item_type=row.item_type,
@@ -92,6 +86,15 @@ def _triage_from_row(row: TriageResultRow) -> TriageResult:
         format_adherence=row.format_adherence,
         created_at=row.created_at,
     )
+
+
+class _UnconfiguredTriager:
+    """Triager used when a direct service caller does not inject the configured role."""
+
+    def evaluate(self, item: TriageItem, rubric_version: RubricVersion) -> TriageEvaluation:
+        raise LLMConfigError(
+            "Triager LLM role: LLM_TRIAGER_MODEL is not set. Build the training service through TrainingAssembly with the Triager role configured."
+        )
 
 
 class TrainingService:
@@ -114,7 +117,7 @@ class TrainingService:
         self._database = TrainingDatabase(database_url)
         self._rubric_deriver = rubric_deriver
         self._rules_loader = rules_loader
-        self._triager: Triager = triager or BaselineTriager()
+        self._triager: Triager = triager or _UnconfiguredTriager()
 
     def close(self) -> None:
         """Release database connections held by the service."""
@@ -175,8 +178,8 @@ class TrainingService:
         if rubric_version is None:
             raise NoActiveRubricVersionError("No active Rubric Version is available for Triage.")
         evaluation = self._triager.evaluate(item, rubric_version)
-        dimensions = self._validated_evaluation(item, rubric_version, evaluation)
-        return self._persist_triage(item, rubric_version.id, dimensions, evaluation.format_adherence)
+        validated = self._validated_evaluation(item, rubric_version, evaluation)
+        return self._persist_triage(item, rubric_version.id, validated)
 
     def triage(self, *, title: str, description: str, item_type: str) -> TriageResult:
         """Convenience wrapper that triages a **Project Board Item** from raw fields."""
@@ -197,25 +200,22 @@ class TrainingService:
             return tuple(_triage_from_row(row) for row in rows)
 
     @staticmethod
-    def _validated_evaluation(item: TriageItem, rubric_version: RubricVersion, evaluation: TriageEvaluation) -> tuple[TriageDimensionResult, ...]:
+    def _validated_evaluation(item: TriageItem, rubric_version: RubricVersion, evaluation: TriageEvaluation) -> TriageEvaluation:
         expected_names = tuple(dimension.name for dimension in rubric_version.dimensions)
         by_name = {result.name: result for result in evaluation.dimensions}
         if len(by_name) != len(evaluation.dimensions) or set(by_name) != set(expected_names):
-            raise TriageValidationError("Triage results must cover each active Rubric Version dimension exactly once.")
+            raise LLMResponseError("The Triager must return one result for each active Rubric Version dimension.")
         has_expected_form = expected_writing_form(item.item_type) is not None
         if has_expected_form and evaluation.format_adherence is None:
-            raise TriageValidationError(f"Format Adherence is required for Item Type {item.item_type!r}.")
+            raise LLMResponseError(f"The Triager did not return a Format Adherence diagnostic for Item Type {item.item_type!r}.")
         if not has_expected_form and evaluation.format_adherence is not None:
-            raise TriageValidationError(f"Format Adherence is not applicable to Item Type {item.item_type!r}.")
-        return tuple(by_name[name] for name in expected_names)
+            raise LLMResponseError(f"The Triager returned a Format Adherence diagnostic for Item Type {item.item_type!r}, which has no expected writing form.")
+        return TriageEvaluation(
+            dimensions=tuple(by_name[name] for name in expected_names),
+            format_adherence=evaluation.format_adherence,
+        )
 
-    def _persist_triage(
-        self,
-        item: TriageItem,
-        rubric_version_id: int,
-        dimensions: tuple[TriageDimensionResult, ...],
-        format_adherence: bool | None,
-    ) -> TriageResult:
+    def _persist_triage(self, item: TriageItem, rubric_version_id: int, evaluation: TriageEvaluation) -> TriageResult:
         with self._database.session() as session:
             row = TriageResultRow(
                 title=item.title,
@@ -223,13 +223,13 @@ class TrainingService:
                 item_type=item.item_type,
                 rubric_version_id=rubric_version_id,
                 artifact_ref=BASELINE_TRIAGER_ARTIFACT,
-                format_adherence=format_adherence,
+                format_adherence=evaluation.format_adherence,
                 created_at=utc_now(),
             )
             session.add(row)
             session.flush()
-            row_id = _persisted_triage_id(row)
-            for position, dimension in enumerate(dimensions):
+            row_id = _persisted_id(row.id, label="Triage result")
+            for position, dimension in enumerate(evaluation.dimensions):
                 session.add(
                     TriageDimensionResultRow(
                         triage_result_id=row_id,
@@ -250,7 +250,7 @@ class TrainingService:
             row = RubricVersionRow(version_number=version_number, is_active=active, created_at=utc_now())
             session.add(row)
             session.flush()
-            row_id = _persisted_id(row)
+            row_id = _persisted_id(row.id, label="Rubric Version")
             self._add_dimensions(session, row_id, dimensions)
             session.commit()
         return self.get_rubric_version(row_id)

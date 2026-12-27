@@ -146,16 +146,12 @@ def _register_rubric_routes(app: FastAPI, factory: ServiceFactory) -> None:
 def _register_triage_routes(app: FastAPI, factory: ServiceFactory) -> None:
     @app.get("/api/triage", summary="List Triage results")
     def read_triage() -> dict[str, object]:
-        """Return the active **Rubric Version** and persisted **Triage** history."""
+        """Return persisted **Triage** history."""
 
         def load() -> dict[str, object]:
             service = factory()
-            active = service.get_active_rubric_version()
             results = service.list_triage_results()
-            return {
-                "active_version": None if active is None else serialize_rubric_version(active),
-                "results": [serialize_triage_result(result) for result in results],
-            }
+            return {"results": [serialize_triage_result(result) for result in results]}
 
         return _call_training_backend(load)
 

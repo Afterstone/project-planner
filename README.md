@@ -450,6 +450,6 @@ Training API endpoints (mounted under `/training`):
 | `POST /training/api/rubric/derive` | Derive a new active **Rubric Version** from the current judge rules |
 | `POST /training/api/rubric/versions` | Save edited dimensions as a new immutable **Rubric Version** |
 | `POST /training/api/rubric/versions/{id}/activate` | Make a **Rubric Version** active |
-| `GET /training/api/triage` | Active **Rubric Version** plus persisted **Triage** history |
+| `GET /training/api/triage` | Persisted **Triage** history |
 | `POST /training/api/triage` | Evaluate a **Project Board Item** against the active **Rubric Version** and persist the **Triage** |
 | `GET /training/api/triage/{id}` | Retrieve one persisted **Triage** result |

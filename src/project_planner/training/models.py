@@ -15,7 +15,6 @@ __all__ = [
     "ANCHOR_COUNT",
     "BASELINE_TRIAGER_ARTIFACT",
     "EXPECTED_WRITING_FORMS",
-    "ITEM_TYPES",
     "MAX_SCORE",
     "MIN_SCORE",
     "Provenance",
@@ -34,7 +33,6 @@ ANCHOR_COUNT = 10
 MIN_SCORE = 1
 MAX_SCORE = 10
 BASELINE_TRIAGER_ARTIFACT = "baseline"
-ITEM_TYPES: tuple[str, ...] = ("user_story", "bug", "incident", "change_request", "issue")
 EXPECTED_WRITING_FORMS: Mapping[str, str] = MappingProxyType({"user_story": "User Story"})
 
 
