@@ -6,7 +6,7 @@ readme = "README.md"
 authors = [
     { name = "afterstone", email = "invisiblex@gmail.com" }
 ]
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 dependencies = [
     "alembic>=1.20.1",
     "click>=8.5.1",
