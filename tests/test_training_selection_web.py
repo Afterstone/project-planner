@@ -14,10 +14,16 @@ from project_planner.training import (
     ExperimentConfig,
     ExperimentNotFoundError,
     ExperimentValidationError,
+    GradingDimensionResult,
+    GradingResult,
+    ProjectBoardItem,
+    Provenance,
+    QualityProfile,
     SelectionConfig,
     SelectionRun,
     SelectionRunNotFoundError,
     SelectionValidationError,
+    SplitMembership,
     TrainingDatabase,
     TrainingExample,
     upgrade_database,
@@ -57,13 +63,12 @@ def _experiment(experiment_id: int = 1) -> Experiment:
         name="baseline",
         selection_run_id=1,
         selection_criteria={"strategy": "stratified", "tolerance": 1.0, "seed": 3},
-        split_criteria={"train_ratio": 0.7, "validation_ratio": 0.15, "test_ratio": 0.15, "stratify_by": ["item_type", "quality_band"]},
+        split_criteria={"train_ratio": 0.7, "validation_ratio": 0.15, "test_ratio": 0.15, "stratify_by": ("item_type", "quality_band")},
         seed=3,
         optimizer_settings={"optimizer": "gepa"},
-        train_item_ids=(1, 2),
-        validation_item_ids=(3,),
-        test_item_ids=(4,),
+        split=SplitMembership(train_item_ids=(1, 2), validation_item_ids=(3,), test_item_ids=(4,)),
         metrics={},
+        triager_artifact=None,
         created_at=_CREATED_AT,
     )
 
@@ -74,15 +79,49 @@ def _serialized_experiment(experiment: Experiment) -> dict[str, object]:
         "name": experiment.name,
         "selection_run_id": experiment.selection_run_id,
         "selection_criteria": dict(experiment.selection_criteria),
-        "split_criteria": dict(experiment.split_criteria),
+        "split_criteria": {
+            **dict(experiment.split_criteria),
+            "stratify_by": list(experiment.split_criteria["stratify_by"]),
+        },
         "seed": experiment.seed,
         "optimizer_settings": dict(experiment.optimizer_settings),
         "train_item_ids": list(experiment.train_item_ids),
         "validation_item_ids": list(experiment.validation_item_ids),
         "test_item_ids": list(experiment.test_item_ids),
+        "split_signature": experiment.split_signature,
         "metrics": dict(experiment.metrics),
+        "triager_artifact": experiment.triager_artifact,
         "created_at": experiment.created_at.isoformat(),
     }
+
+
+def _example(item_id: int = 1) -> TrainingExample:
+    return TrainingExample(
+        item=ProjectBoardItem(
+            id=item_id,
+            item_type="user_story",
+            title=f"Example {item_id}",
+            description="As a user, I want this so that I benefit.",
+            provenance=Provenance.SYNTHETIC,
+            provenance_metadata={},
+            rubric_version_id=1,
+            target_quality_profile=QualityProfile(targets={"Clarity": 6, "Scope": 6}),
+            generation_run_id=1,
+            created_at=_CREATED_AT,
+        ),
+        grading=GradingResult(
+            id=item_id,
+            item_id=item_id,
+            rubric_version_id=1,
+            grading_run_id=1,
+            dimensions=(
+                GradingDimensionResult(name="Clarity", score=6, feedback="Clarity."),
+                GradingDimensionResult(name="Scope", score=6, feedback="Scope."),
+            ),
+            format_adherence=True,
+            created_at=_CREATED_AT,
+        ),
+    )
 
 
 class _FakeService:
@@ -115,6 +154,11 @@ class _FakeService:
                 return run
         raise SelectionRunNotFoundError(f"Selection run {selection_run_id} does not exist.")
 
+    def list_selection_run_examples(self, selection_run_id: int) -> tuple[TrainingExample, ...]:
+        self._raise()
+        self.get_selection_run(selection_run_id)
+        return (_example(1),)
+
     def create_experiment(self, config: ExperimentConfig | None = None) -> Experiment:
         self._raise()
         self.experiment_calls.append(config or ExperimentConfig())
@@ -136,7 +180,7 @@ class _FakeService:
     def list_experiment_examples(self, experiment_id: int) -> tuple[TrainingExample, ...]:
         self._raise()
         self.get_experiment(experiment_id)
-        return ()
+        return (_example(1),)
 
 
 def _client(service: _FakeService) -> TestClient:
@@ -148,19 +192,27 @@ def test_selection_run_and_experiment_routes_round_trip_payloads_and_guard_cross
     client = _client(service)
 
     rejected = client.post("/api/selection-runs", json={"tolerance": 0.5}, headers={"Sec-Fetch-Site": "cross-site"})
-    selection = client.post(
+    nested_criteria = client.post(
         "/api/selection-runs",
         json={"tolerance": 0.5, "seed": 3, "max_per_cell": 2, "criteria": {"tolerance": 0.5}},
     )
+    selection = client.post(
+        "/api/selection-runs",
+        json={"tolerance": 0.5, "seed": 3, "max_per_cell": 2, "strategy": "random_capped"},
+    )
     runs = client.get("/api/selection-runs")
     single = client.get("/api/selection-runs/1")
+    selection_examples = client.get("/api/selection-runs/1/examples")
+    alias_route = client.get("/api/selection")
+    alias_runs_route = client.get("/api/selection/runs")
+    alias_experiment = client.post("/api/experiments", json={"selection_config": {"tolerance": 0.5}})
     rejected_experiment = client.post("/api/experiments", json={"seed": 4}, headers={"Sec-Fetch-Site": "cross-site"})
     experiment = client.post(
         "/api/experiments",
         json={
             "name": "baseline",
             "selection": {"tolerance": 0.5, "seed": 3},
-            "split": {"train_ratio": 0.7, "validation_ratio": 0.15, "test_ratio": 0.15},
+            "split": {"train_ratio": 0.7, "validation_ratio": 0.15, "test_ratio": 0.15, "stratify_by": ["item_type"]},
             "seed": 4,
             "optimizer_settings": {"optimizer": "gepa"},
         },
@@ -170,13 +222,19 @@ def test_selection_run_and_experiment_routes_round_trip_payloads_and_guard_cross
     examples = client.get("/api/experiments/1/examples")
 
     assert rejected.status_code == 403
+    assert nested_criteria.status_code == 422
     assert selection.status_code == 201
     assert selection.json() == {"selection_run": _serialized_selection(service.selection_runs[0])}
     assert service.selection_calls[0].tolerance == 0.5
     assert service.selection_calls[0].seed == 3
     assert service.selection_calls[0].max_per_cell == 2
+    assert service.selection_calls[0].strategy == "random_capped"
     assert runs.json() == {"selection_runs": [_serialized_selection(service.selection_runs[0])]}
     assert single.json() == {"selection_run": _serialized_selection(service.selection_runs[0])}
+    assert selection_examples.json()["examples"][0]["item"]["id"] == 1
+    assert alias_route.status_code == 404
+    assert alias_runs_route.status_code == 404
+    assert alias_experiment.status_code == 422
     assert rejected_experiment.status_code == 403
     assert experiment.status_code == 201
     assert experiment.json() == {"experiment": _serialized_experiment(service.experiments[0])}
@@ -185,10 +243,12 @@ def test_selection_run_and_experiment_routes_round_trip_payloads_and_guard_cross
     assert config.seed == 4
     assert config.selection.tolerance == 0.5
     assert config.split.train_ratio == 0.7
+    assert config.split.stratify_by == ("item_type",)
     assert dict(config.optimizer_settings) == {"optimizer": "gepa"}
     assert experiments.json() == {"experiments": [_serialized_experiment(service.experiments[0])]}
     assert single_experiment.json() == {"experiment": _serialized_experiment(service.experiments[0])}
-    assert examples.json() == {"examples": []}
+    assert examples.json()["examples"][0]["split"] == "train"
+    assert examples.json()["examples"][0]["item"]["id"] == 1
 
 
 def test_selection_and_experiment_routes_map_domain_errors_to_readable_envelopes() -> None:
@@ -206,6 +266,8 @@ def test_selection_and_experiment_routes_map_domain_errors_to_readable_envelopes
 
     assert invalid_selection.status_code == 400
     assert invalid_selection.json()["error"]["code"] == "invalid_selection"
+    assert "whole-number seed" in invalid_selection.json()["error"]["hint"]
+    assert "split ratios" not in invalid_selection.json()["error"]["hint"]
     assert invalid_experiment.status_code == 400
     assert invalid_experiment.json()["error"]["code"] == "invalid_experiment"
     assert missing_selection.status_code == 404
@@ -225,9 +287,17 @@ def test_training_page_exposes_selection_and_experiment_controls() -> None:
     assert "Experiments" in index.text
     assert "experiment-form" in index.text
     assert "split-train-ratio" in index.text
+    assert "selection-strategy" in index.text
+    assert "selection-item-types" in index.text
+    assert "selection-quality-bands" in index.text
+    assert "selection-balance" in index.text
+    assert "selection-exclude-format-failures" in index.text
+    assert "split-stratify-item-type" in index.text
+    assert "split-stratify-quality-band" in index.text
     assert script.status_code == 200
     assert "api/experiments" in script.text
     assert "api/selection-runs" in script.text
+    assert "split_signature" in script.text
     assert "comparability" in script.text.lower()
     assert "split membership" in script.text.lower()
 
@@ -253,6 +323,7 @@ def test_upgrade_database_creates_selection_run_and_experiment_tables(tmp_path: 
             "validation_item_ids",
             "test_item_ids",
             "metrics",
+            "triager_artifact",
             "created_at",
         } <= experiment_columns
         assert any(key["referred_table"] == "selection_runs" for key in inspector.get_foreign_keys("experiments"))

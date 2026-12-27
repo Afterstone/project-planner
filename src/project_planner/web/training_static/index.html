@@ -227,6 +227,14 @@
           </div>
           <form id="experiment-form" class="dataset-filters">
             <label>
+              Selection Strategy
+              <select id="selection-strategy" name="strategy">
+                <option value="">Default (service)</option>
+                <option value="stratified">Stratified</option>
+                <option value="random_capped">Random capped</option>
+              </select>
+            </label>
+            <label>
               Disagreement tolerance
               <input id="selection-tolerance" name="tolerance" type="number" min="0" step="0.1" value="1" />
             </label>
@@ -235,8 +243,24 @@
               <input id="selection-seed" name="selection_seed" type="number" step="1" value="0" />
             </label>
             <label>
+              Item Types (comma separated)
+              <input id="selection-item-types" name="item_types" type="text" placeholder="e.g. user_story, bug" />
+            </label>
+            <label>
+              Quality bands (comma separated)
+              <input id="selection-quality-bands" name="quality_bands" type="text" placeholder="e.g. low, medium, high" />
+            </label>
+            <label>
+              <input id="selection-balance" name="balance" type="checkbox" checked />
+              Balance across cells
+            </label>
+            <label>
+              <input id="selection-exclude-format-failures" name="exclude_format_failures" type="checkbox" checked />
+              Exclude Format Adherence failures
+            </label>
+            <label>
               Max per Item Type × band cell
-              <input id="selection-max-per-cell" name="max_per_cell" type="number" min="1" step="1" />
+              <input id="selection-max-per-cell" name="max_per_cell" type="number" min="1" step="1" value="10" />
             </label>
             <label>
               Max per Item Type
@@ -265,6 +289,14 @@
             <label>
               Test ratio
               <input id="split-test-ratio" name="test_ratio" type="number" min="0" max="1" step="0.01" value="0.15" />
+            </label>
+            <label>
+              <input id="split-stratify-item-type" name="stratify_item_type" type="checkbox" checked />
+              Stratify by Item Type
+            </label>
+            <label>
+              <input id="split-stratify-quality-band" name="stratify_quality_band" type="checkbox" checked />
+              Stratify by quality band
             </label>
             <label>
               Experiment name

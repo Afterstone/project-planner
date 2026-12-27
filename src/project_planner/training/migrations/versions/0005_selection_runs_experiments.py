@@ -43,6 +43,7 @@ def upgrade() -> None:
         sa.Column("validation_item_ids", sa.JSON(), nullable=False),
         sa.Column("test_item_ids", sa.JSON(), nullable=False),
         sa.Column("metrics", sa.JSON(), nullable=False),
+        sa.Column("triager_artifact", sa.String(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(["selection_run_id"], ["selection_runs.id"]),
     )

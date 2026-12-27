@@ -40,6 +40,7 @@ __all__ = [
     "Run",
     "RunStatus",
     "SelectionRun",
+    "SplitMembership",
     "TrainingExample",
     "TriageDimensionResult",
     "TriageEvaluation",
@@ -573,6 +574,21 @@ class TrainingExample:
     grading: GradingResult
 
     @property
+    def item_id(self) -> int:
+        """Return the persisted **Project Board Item** id."""
+        return self.item.id
+
+    @property
+    def item_type(self) -> str:
+        """Return the **Item Type** of the underlying **Project Board Item**."""
+        return self.item.item_type
+
+    @property
+    def is_format_adherence_failure(self) -> bool:
+        """Return whether the independent **Grading** failed its **Format Adherence** diagnostic."""
+        return self.grading.format_adherence is False
+
+    @property
     def aggregate_target(self) -> float | None:
         """Return the requested aggregate target, when the item has a **Quality Profile**."""
         profile = self.item.target_quality_profile
@@ -600,6 +616,52 @@ class TrainingExample:
         return None if delta is None else abs(delta) > tolerance
 
 
+def _freeze(value: object) -> object:
+    """Recursively convert mutable containers into immutable equivalents."""
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, list | tuple):
+        return tuple(_freeze(item) for item in value)
+    if isinstance(value, set | frozenset):
+        return frozenset(_freeze(item) for item in value)
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class SplitMembership:
+    """Resolved train, validation, and test item IDs for one **Experiment**."""
+
+    train_item_ids: tuple[int, ...] = ()
+    validation_item_ids: tuple[int, ...] = ()
+    test_item_ids: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "train_item_ids", tuple(self.train_item_ids))
+        object.__setattr__(self, "validation_item_ids", tuple(self.validation_item_ids))
+        object.__setattr__(self, "test_item_ids", tuple(self.test_item_ids))
+
+    @property
+    def all_item_ids(self) -> tuple[int, ...]:
+        """Return all resolved item IDs across the three splits."""
+        return self.train_item_ids + self.validation_item_ids + self.test_item_ids
+
+    @property
+    def signature(self) -> str:
+        """Return a canonical representation of the resolved split membership."""
+        return "|".join(
+            f"{name}:{','.join(str(item_id) for item_id in ids)}"
+            for name, ids in (
+                ("train", self.train_item_ids),
+                ("validation", self.validation_item_ids),
+                ("test", self.test_item_ids),
+            )
+        )
+
+    def has_same_split(self, other: SplitMembership) -> bool:
+        """Return whether two split memberships are identical."""
+        return self.signature == other.signature
+
+
 @dataclass(frozen=True, slots=True)
 class SelectionRun:
     """Persisted result of one **Selection Strategy** run over the shared **Dataset**."""
@@ -613,14 +675,9 @@ class SelectionRun:
     created_at: datetime
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "criteria", MappingProxyType(dict(self.criteria)))
+        object.__setattr__(self, "criteria", _freeze(self.criteria))
         object.__setattr__(self, "considered_item_ids", tuple(self.considered_item_ids))
         object.__setattr__(self, "selected_item_ids", tuple(self.selected_item_ids))
-
-    @property
-    def config(self) -> Mapping[str, Any]:
-        """Return the recorded selection criteria under the configuration alias."""
-        return self.criteria
 
 
 @dataclass(frozen=True, slots=True)
@@ -634,49 +691,47 @@ class Experiment:
     split_criteria: Mapping[str, Any]
     seed: int
     optimizer_settings: Mapping[str, Any]
-    train_item_ids: tuple[int, ...]
-    validation_item_ids: tuple[int, ...]
-    test_item_ids: tuple[int, ...]
+    split: SplitMembership
     metrics: Mapping[str, Any]
+    triager_artifact: str | None
     created_at: datetime
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "selection_criteria", MappingProxyType(dict(self.selection_criteria)))
-        object.__setattr__(self, "split_criteria", MappingProxyType(dict(self.split_criteria)))
-        object.__setattr__(self, "optimizer_settings", MappingProxyType(dict(self.optimizer_settings)))
-        object.__setattr__(self, "train_item_ids", tuple(self.train_item_ids))
-        object.__setattr__(self, "validation_item_ids", tuple(self.validation_item_ids))
-        object.__setattr__(self, "test_item_ids", tuple(self.test_item_ids))
-        object.__setattr__(self, "metrics", MappingProxyType(dict(self.metrics)))
+        object.__setattr__(self, "selection_criteria", _freeze(self.selection_criteria))
+        object.__setattr__(self, "split_criteria", _freeze(self.split_criteria))
+        object.__setattr__(self, "optimizer_settings", _freeze(self.optimizer_settings))
+        object.__setattr__(self, "metrics", _freeze(self.metrics))
+        if not isinstance(self.split, SplitMembership):
+            raise TypeError("Experiment split must be a SplitMembership.")
 
     @property
-    def train_ids(self) -> tuple[int, ...]:
-        """Alias for the resolved train item IDs."""
-        return self.train_item_ids
+    def train_item_ids(self) -> tuple[int, ...]:
+        """Return the resolved train item IDs."""
+        return self.split.train_item_ids
 
     @property
-    def validation_ids(self) -> tuple[int, ...]:
-        """Alias for the resolved validation item IDs."""
-        return self.validation_item_ids
+    def validation_item_ids(self) -> tuple[int, ...]:
+        """Return the resolved validation item IDs."""
+        return self.split.validation_item_ids
 
     @property
-    def test_ids(self) -> tuple[int, ...]:
-        """Alias for the resolved test item IDs."""
-        return self.test_item_ids
+    def test_item_ids(self) -> tuple[int, ...]:
+        """Return the resolved test item IDs."""
+        return self.split.test_item_ids
 
     @property
     def all_item_ids(self) -> tuple[int, ...]:
         """Return all resolved item IDs across the three splits."""
-        return self.train_item_ids + self.validation_item_ids + self.test_item_ids
+        return self.split.all_item_ids
 
     @property
-    def split_signature(self) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
+    def split_signature(self) -> str:
         """Return a canonical representation of the resolved split membership."""
-        return (self.train_item_ids, self.validation_item_ids, self.test_item_ids)
+        return self.split.signature
 
     def has_same_split(self, other: Experiment) -> bool:
         """Return whether two **Experiments** resolve the exact same split membership."""
-        return self.split_signature == other.split_signature
+        return self.split.has_same_split(other.split)
 
 
 def utc_now() -> datetime:

@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from collections.abc import Mapping
+from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from project_planner.training import (
+    DEFAULT_MAX_PER_CELL,
+    DEFAULT_SELECTION_SEED,
+    DEFAULT_SPLIT_SEED,
+    DEFAULT_STRATIFY_BY,
+    DEFAULT_TARGET_GRADE_TOLERANCE,
+    DEFAULT_TEST_RATIO,
+    DEFAULT_TRAIN_RATIO,
+    DEFAULT_VALIDATION_RATIO,
     Experiment,
     ExperimentConfig,
     GradingDimensionResult,
@@ -47,6 +56,15 @@ __all__ = [
     "serialize_triage_dimension_result",
     "serialize_triage_result",
 ]
+
+
+def _jsonable(value: object) -> object:
+    """Convert immutable mapping/tuple structures into JSON-serializable containers."""
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, list | tuple | set | frozenset):
+        return [_jsonable(item) for item in value]
+    return value
 
 
 def serialize_rubric_version(version: RubricVersion) -> dict[str, object]:
@@ -157,9 +175,9 @@ def serialize_grading_result(result: GradingResult) -> dict[str, object]:
     }
 
 
-def serialize_training_example(example: TrainingExample) -> dict[str, object]:
+def serialize_training_example(example: TrainingExample, *, split: str | None = None) -> dict[str, object]:
     """Serialize a graded **Training Example** in the shared **Dataset**."""
-    return {
+    payload: dict[str, object] = {
         "item": serialize_project_board_item(example.item),
         "grading": serialize_grading_result(example.grading),
         "aggregate_target": example.aggregate_target,
@@ -168,6 +186,9 @@ def serialize_training_example(example: TrainingExample) -> dict[str, object]:
         "target_grade_delta": example.target_grade_delta,
         "target_grade_disagreement": example.has_target_grade_disagreement(),
     }
+    if split is not None:
+        payload["split"] = split
+    return payload
 
 
 def serialize_run(run: Run) -> dict[str, object]:
@@ -215,26 +236,19 @@ class SamplingConfigRequest(BaseModel):
 class SelectionConfigRequest(BaseModel):
     """Payload for configuring a **Selection Strategy** run."""
 
-    tolerance: float = 1.0
-    max_per_cell: int | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    tolerance: float = DEFAULT_TARGET_GRADE_TOLERANCE
+    max_per_cell: int | None = DEFAULT_MAX_PER_CELL
     max_per_item_type: int | None = None
     max_per_quality_band: int | None = None
     max_total: int | None = None
-    seed: int = 0
+    seed: int = DEFAULT_SELECTION_SEED
     balance: bool = True
     exclude_format_failures: bool = True
     item_types: list[str] | None = None
     quality_bands: list[str] | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _unwrap_criteria(cls, data: object) -> object:
-        if isinstance(data, dict) and "criteria" in data and isinstance(data["criteria"], dict):
-            merged = dict(data)
-            criteria = merged.pop("criteria")
-            merged.update(criteria)
-            return merged
-        return data
+    strategy: str | None = None
 
     def to_config(self) -> SelectionConfig:
         return SelectionConfig(
@@ -248,16 +262,19 @@ class SelectionConfigRequest(BaseModel):
             exclude_format_failures=self.exclude_format_failures,
             item_types=self.item_types,
             quality_bands=self.quality_bands,
+            strategy=self.strategy,
         )
 
 
 class SplitConfigRequest(BaseModel):
     """Payload for configuring an **Experiment** split."""
 
-    train_ratio: float = 0.7
-    validation_ratio: float = 0.15
-    test_ratio: float = 0.15
-    stratify_by: list[str] = Field(default_factory=lambda: ["item_type", "quality_band"])
+    model_config = ConfigDict(extra="forbid")
+
+    train_ratio: float = DEFAULT_TRAIN_RATIO
+    validation_ratio: float = DEFAULT_VALIDATION_RATIO
+    test_ratio: float = DEFAULT_TEST_RATIO
+    stratify_by: list[str] = Field(default_factory=lambda: [criterion.value for criterion in DEFAULT_STRATIFY_BY])
 
     def to_config(self) -> SplitConfig:
         return SplitConfig(
@@ -271,37 +288,27 @@ class SplitConfigRequest(BaseModel):
 class ExperimentRequest(BaseModel):
     """Payload for creating an **Experiment**."""
 
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = None
     selection: SelectionConfigRequest | None = None
-    selection_config: SelectionConfigRequest | None = None
     split: SplitConfigRequest | None = None
-    split_config: SplitConfigRequest | None = None
-    seed: int = 0
+    seed: int = DEFAULT_SPLIT_SEED
     optimizer_settings: dict[str, Any] = Field(default_factory=dict)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_config_aliases(cls, data: object) -> object:
-        if not isinstance(data, dict):
-            return data
-        normalized = dict(cast("dict[str, object]", data))
-        if "selection" not in normalized and "selection_config" in normalized:
-            normalized["selection"] = normalized["selection_config"]
-        if "split" not in normalized and "split_config" in normalized:
-            normalized["split"] = normalized["split_config"]
-        if "optimizer_settings" not in normalized and isinstance(normalized.get("optimizer"), dict):
-            normalized["optimizer_settings"] = normalized["optimizer"]
-        return normalized
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    triager_artifact: str | None = None
 
     def to_config(self) -> ExperimentConfig:
-        selection = self.selection or self.selection_config or SelectionConfigRequest()
-        split = self.split or self.split_config or SplitConfigRequest()
+        selection = self.selection or SelectionConfigRequest()
+        split = self.split or SplitConfigRequest()
         return ExperimentConfig(
             name=self.name,
             selection=selection.to_config(),
             split=split.to_config(),
             seed=self.seed,
             optimizer_settings=self.optimizer_settings,
+            metrics=self.metrics,
+            triager_artifact=self.triager_artifact,
         )
 
 
@@ -310,7 +317,7 @@ def serialize_selection_run(selection_run: SelectionRun) -> dict[str, object]:
     return {
         "id": selection_run.id,
         "strategy": selection_run.strategy,
-        "criteria": dict(selection_run.criteria),
+        "criteria": _jsonable(selection_run.criteria),
         "seed": selection_run.seed,
         "considered_item_ids": list(selection_run.considered_item_ids),
         "selected_item_ids": list(selection_run.selected_item_ids),
@@ -324,13 +331,15 @@ def serialize_experiment(experiment: Experiment) -> dict[str, object]:
         "id": experiment.id,
         "name": experiment.name,
         "selection_run_id": experiment.selection_run_id,
-        "selection_criteria": dict(experiment.selection_criteria),
-        "split_criteria": dict(experiment.split_criteria),
+        "selection_criteria": _jsonable(experiment.selection_criteria),
+        "split_criteria": _jsonable(experiment.split_criteria),
         "seed": experiment.seed,
-        "optimizer_settings": dict(experiment.optimizer_settings),
+        "optimizer_settings": _jsonable(experiment.optimizer_settings),
         "train_item_ids": list(experiment.train_item_ids),
         "validation_item_ids": list(experiment.validation_item_ids),
         "test_item_ids": list(experiment.test_item_ids),
-        "metrics": dict(experiment.metrics),
+        "split_signature": experiment.split_signature,
+        "metrics": _jsonable(experiment.metrics),
+        "triager_artifact": experiment.triager_artifact,
         "created_at": experiment.created_at.isoformat(),
     }

@@ -254,6 +254,7 @@ class ExperimentRow(SQLModel, table=True):
     validation_item_ids: list[int] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     test_item_ids: list[int] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     metrics: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    triager_artifact: str | None = Field(default=None, nullable=True)
     created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
 
 

@@ -145,7 +145,7 @@ TRAINING_ERROR_RULES: tuple[ErrorRule, ...] = (
         (SelectionValidationError,),
         HTTP_BAD_REQUEST,
         "invalid_selection",
-        "Provide a non-negative tolerance, positive caps and seed, and valid Item Types, quality bands, and split ratios.",
+        "Provide a non-negative tolerance, positive caps, a whole-number seed, valid Item Types and quality bands, and a known Selection Strategy.",
     ),
     ErrorRule(
         (ExperimentValidationError,),
@@ -469,39 +469,14 @@ def _register_selection_routes(app: FastAPI, factory: ServiceFactory) -> None:
 
         return _call_training_backend(load)
 
+    @app.get("/api/selection-runs/{selection_run_id}/examples", summary="Get selection run Training Examples")
+    def read_selection_run_examples(selection_run_id: int) -> dict[str, object]:
+        """Return the selected **Training Examples** for one persisted selection run."""
 
-def _register_selection_alias_routes(app: FastAPI, factory: ServiceFactory) -> None:
-    @app.get("/api/selection", include_in_schema=False)
-    def read_selection_alias() -> dict[str, object]:
         def load() -> dict[str, object]:
             service = factory()
-            runs = service.list_selection_runs()
-            return {"runs": [serialize_selection_run(run) for run in runs]}
-
-        return _call_training_backend(load)
-
-    @app.get("/api/selection/runs", include_in_schema=False)
-    def read_selection_runs_alias() -> dict[str, object]:
-        def load() -> dict[str, object]:
-            service = factory()
-            runs = service.list_selection_runs()
-            return {"runs": [serialize_selection_run(run) for run in runs]}
-
-        return _call_training_backend(load)
-
-    @app.post("/api/selection/runs", status_code=201, dependencies=[Depends(_reject_cross_origin)], include_in_schema=False)
-    def run_selection_alias(payload: SelectionConfigRequest) -> dict[str, object]:
-        def run() -> dict[str, object]:
-            service = factory()
-            return {"run": serialize_selection_run(service.run_selection(payload.to_config()))}
-
-        return _call_training_backend(run)
-
-    @app.get("/api/selection/runs/{selection_run_id}", include_in_schema=False)
-    def read_selection_run_alias(selection_run_id: int) -> dict[str, object]:
-        def load() -> dict[str, object]:
-            service = factory()
-            return {"run": serialize_selection_run(service.get_selection_run(selection_run_id))}
+            examples = service.list_selection_run_examples(selection_run_id)
+            return {"examples": [serialize_training_example(example) for example in examples]}
 
         return _call_training_backend(load)
 
@@ -544,8 +519,14 @@ def _register_experiment_routes(app: FastAPI, factory: ServiceFactory) -> None:
 
         def load() -> dict[str, object]:
             service = factory()
+            experiment = service.get_experiment(experiment_id)
             examples = service.list_experiment_examples(experiment_id)
-            return {"examples": [serialize_training_example(example) for example in examples]}
+            split_by_id = {
+                **{item_id: "train" for item_id in experiment.train_item_ids},
+                **{item_id: "validation" for item_id in experiment.validation_item_ids},
+                **{item_id: "test" for item_id in experiment.test_item_ids},
+            }
+            return {"examples": [serialize_training_example(example, split=split_by_id.get(example.item_id)) for example in examples]}
 
         return _call_training_backend(load)
 
@@ -579,7 +560,6 @@ def create_training_app(settings: Settings | None = None, *, service_factory: Se
     _register_grading_routes(app, factory)
     _register_dataset_routes(app, factory)
     _register_selection_routes(app, factory)
-    _register_selection_alias_routes(app, factory)
     _register_experiment_routes(app, factory)
     app.mount("/static", StaticFiles(directory=TRAINING_STATIC_DIR), name="static")
     return app

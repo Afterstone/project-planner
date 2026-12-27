@@ -461,17 +461,20 @@ The **Dataset** view lets you:
 - Compare each item's requested **Quality Profile** with its independent **Grading** result,
   including aggregate target, aggregate grade, per-dimension scores, **Format Adherence**, and
   visible target–grade disagreement.
-- Run a pluggable **Selection Strategy** that filters **Grading** failures and target–grade
-  disagreements beyond a configurable tolerance, then balances and caps **Training Examples**
-  across **Item Type** × aggregate quality band cells. Each selection run is persisted with its
-  considered and selected item IDs, criteria, and deterministic seed.
+- Run a pluggable **Selection Strategy** (stratified or random capped) that filters **Format
+  Adherence** failures and target–grade disagreements beyond a configurable tolerance, then
+  balances and caps **Training Examples** across **Item Type** × aggregate quality band cells
+  (default cap: 10 per cell). Each selection run is persisted with its considered and selected
+  item IDs, criteria, and deterministic seed, and the selected **Training Examples** are shown
+  in the view.
 - Create an immutable **Experiment** that dynamically selects from the shared **Dataset** and
   resolves a stratified train/validation/test split (default 70/15/15 with a recorded seed and
-  configurable ratios/criteria). The resolved item IDs, selection criteria, split criteria,
-  seed, and optimizer settings are stored on the **Experiment**, and the **Dataset** view shows
-  selected **Training Examples**, split membership, and comparability between **Experiments**
-  using matching or different splits. Per ADR-0002, an item may appear in different splits across
-  different **Experiments**.
+  configurable ratios and stratification criteria; the **Experiment** seed seeds the split while
+  the selection seed is recorded in the selection criteria). The resolved item IDs, selection
+  criteria, split criteria, seed, optimizer settings, metrics, and resulting **Triager** artifact
+  are stored on the **Experiment**, and the **Dataset** view shows selected **Training Examples**,
+  split membership, and comparability between **Experiments** using matching or different
+  splits. Per ADR-0002, an item may appear in different splits across different **Experiments**.
 
 The **Triage** view lets you:
 
@@ -509,7 +512,8 @@ Training API endpoints (mounted under `/training`):
 | `GET /training/api/selection-runs` | List persisted selection runs |
 | `POST /training/api/selection-runs` | Run the **Selection Strategy** over the shared **Dataset** and persist it |
 | `GET /training/api/selection-runs/{id}` | Retrieve one persisted selection run |
+| `GET /training/api/selection-runs/{id}/examples` | Retrieve the selected **Training Examples** for one persisted selection run |
 | `GET /training/api/experiments` | List immutable **Experiments** with resolved split membership |
 | `POST /training/api/experiments` | Dynamically select, resolve a stratified split, and persist an **Experiment** |
 | `GET /training/api/experiments/{id}` | Retrieve one persisted **Experiment** |
-| `GET /training/api/experiments/{id}/examples` | Retrieve the selected **Training Examples** resolved into one **Experiment** |
+| `GET /training/api/experiments/{id}/examples` | Retrieve the selected **Training Examples** resolved into one **Experiment**, including split membership |
