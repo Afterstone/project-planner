@@ -15,13 +15,10 @@ from typing import TypeVar
 from fastapi import Depends, FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 
 from project_planner.config import Settings, get_settings
 from project_planner.training import (
-    RubricDimension,
     RubricValidationError,
-    RubricVersion,
     RubricVersionNotFoundError,
     TrainingAssembly,
     TrainingService,
@@ -35,8 +32,12 @@ from project_planner.web.conventions import (
     cross_origin_guard,
     install_error_handlers,
 )
+from project_planner.web.training_serialization import (
+    CreateRubricVersionRequest,
+    serialize_rubric_version,
+)
 
-__all__ = ["TRAINING_CROSS_ORIGIN_MESSAGE", "TRAINING_ERROR_RULES", "TRAINING_STATIC_DIR", "create_training_app", "serialize_rubric_version"]
+__all__ = ["TRAINING_CROSS_ORIGIN_MESSAGE", "TRAINING_ERROR_RULES", "TRAINING_STATIC_DIR", "create_training_app"]
 
 TRAINING_STATIC_DIR = Path(__file__).resolve().parent / "training_static"
 TRAINING_CROSS_ORIGIN_MESSAGE = "Training actions must be started from the project-planner training page."
@@ -70,41 +71,6 @@ def _call_training_backend(operation: Callable[[], _T]) -> _T:
         logger=_LOGGER,
         fallback_code=TRAINING_FALLBACK_ERROR_CODE,
     )
-
-
-def serialize_rubric_version(version: RubricVersion) -> dict[str, object]:
-    """Serialize a **Rubric Version** for the training web API."""
-    return {
-        "id": version.id,
-        "version_number": version.version_number,
-        "is_active": version.is_active,
-        "created_at": version.created_at.isoformat(),
-        "dimensions": [
-            {
-                "name": dimension.name,
-                "descriptor": dimension.descriptor,
-                "anchors": list(dimension.anchors),
-            }
-            for dimension in version.dimensions
-        ],
-    }
-
-
-class RubricDimensionPayload(BaseModel):
-    """One edited quality dimension submitted from the Rubric view."""
-
-    name: str
-    descriptor: str
-    anchors: list[str]
-
-    def to_dimension(self) -> RubricDimension:
-        return RubricDimension(name=self.name, descriptor=self.descriptor, anchors=tuple(self.anchors))
-
-
-class CreateRubricVersionRequest(BaseModel):
-    """Payload for saving edited dimensions as a new immutable version."""
-
-    dimensions: list[RubricDimensionPayload]
 
 
 def create_training_app(settings: Settings | None = None, *, service_factory: ServiceFactory | None = None) -> FastAPI:
