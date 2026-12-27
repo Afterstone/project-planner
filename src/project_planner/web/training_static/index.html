@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Training · Rubric · project-planner</title>
+    <link rel="stylesheet" href="./static/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Synthetic training</p>
+        <h1>Rubric</h1>
+      </div>
+      <nav class="tabs" aria-label="Training views">
+        <span class="tab active" aria-current="page">Rubric</span>
+      </nav>
+    </header>
+
+    <main class="layout">
+      <section class="panel toolbar-panel" aria-labelledby="rubric-actions-heading">
+        <div>
+          <h2 id="rubric-actions-heading">Rubric Versions</h2>
+          <p class="muted">Regenerate from the current judge rules with the strong model, or edit the active Rubric Version as a new immutable version.</p>
+        </div>
+        <div class="actions">
+          <button id="derive-button" class="primary" type="button">Regenerate from judge rules</button>
+          <button id="edit-button" type="button">Edit as new version</button>
+        </div>
+      </section>
+
+      <div id="alert" class="alert" role="alert" hidden></div>
+
+      <section class="panel" aria-labelledby="active-heading">
+        <div class="section-head">
+          <h2 id="active-heading">Active Rubric Version</h2>
+          <span id="active-badge" class="badge">None</span>
+        </div>
+        <div id="active-rubric" class="rubric-content">
+          <p class="muted">No active Rubric Version yet. Regenerate one from the judge rules to begin.</p>
+        </div>
+      </section>
+
+      <section id="editor-section" class="panel" aria-labelledby="editor-heading" hidden>
+        <div class="section-head">
+          <div>
+            <h2 id="editor-heading">Edit Rubric Version</h2>
+            <p class="muted">Saving creates a new immutable Rubric Version; older versions stay unchanged.</p>
+          </div>
+          <div class="actions">
+            <button id="add-dimension-button" type="button">Add dimension</button>
+            <button id="save-version-button" class="primary" type="button">Save as new version</button>
+            <button id="cancel-edit-button" type="button">Cancel</button>
+          </div>
+        </div>
+        <div id="editor-dimensions" class="editor-dimensions"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="versions-heading">
+        <div class="section-head">
+          <h2 id="versions-heading">Version history</h2>
+        </div>
+        <div id="versions-list" class="versions-list"></div>
+      </section>
+    </main>
+
+    <script src="./static/app.js" defer></script>
+  </body>
+</html>

@@ -29,8 +29,8 @@ _NEW_NAMESPACE_ERROR_MAPPING = (
         (_RubricVersionNotFoundError,),
         status_code=404,
         code="rubric_version_not_found",
-        message="The requested rubric version does not exist.",
-        hint="Open a rubric version from the training page.",
+        message="The requested Rubric Version does not exist.",
+        hint="Open a Rubric Version from the training page.",
     ),
 )
 
@@ -116,8 +116,8 @@ def test_new_namespace_maps_its_own_domain_error_through_extension_seam() -> Non
     assert response.json() == {
         "error": {
             "code": "rubric_version_not_found",
-            "message": "The requested rubric version does not exist.",
-            "hint": "Open a rubric version from the training page.",
+            "message": "The requested Rubric Version does not exist.",
+            "hint": "Open a Rubric Version from the training page.",
         }
     }
 
@@ -180,3 +180,37 @@ def test_sse_helpers_frame_events_and_set_stream_headers() -> None:
         data = json.loads("\n".join(line.removeprefix("data:").strip() for line in lines[1:]))
         events.append((name, data))
     assert events == [("progress", {"step": 1}), ("done", {"ok": True})]
+
+
+def test_cross_origin_guard_accepts_namespace_message() -> None:
+    app = FastAPI()
+    install_error_handlers(app)
+
+    @app.post("/training-action", dependencies=[Depends(cross_origin_guard("Training actions must be started from the training page."))])
+    def training_action() -> dict[str, bool]:
+        return {"ok": True}
+
+    response = TestClient(app).post("/training-action", headers={"Sec-Fetch-Site": "cross-site"})
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "error": {
+            "code": "cross_origin",
+            "message": "Training actions must be started from the training page.",
+            "hint": "",
+        }
+    }
+
+
+def test_call_backend_accepts_namespace_fallback_code() -> None:
+    app = FastAPI()
+    install_error_handlers(app)
+
+    @app.get("/training-failure")
+    def training_failure() -> dict[str, bool]:
+        return call_backend(lambda: _raise(RuntimeError("provider down")), fallback_code="training_failed")
+
+    response = TestClient(app).get("/training-failure")
+
+    assert response.status_code == 502
+    assert response.json() == {"error": {"code": "training_failed", "message": "RuntimeError: provider down", "hint": ""}}

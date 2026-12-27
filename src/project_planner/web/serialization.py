@@ -14,8 +14,13 @@ from project_planner.refinement import RefinementError, RefinementResult
 from project_planner.service import ItemReview, ReviewReport
 
 __all__ = [
+    "COMMON_ERROR_RULES",
     "DASHBOARD_ERROR_RULES",
     "EXPECTED_BACKEND_ERRORS",
+    "HTTP_BAD_GATEWAY",
+    "HTTP_BAD_REQUEST",
+    "HTTP_NOT_FOUND",
+    "HTTP_SERVICE_UNAVAILABLE",
     "ErrorRule",
     "error_body",
     "error_payload",
@@ -28,8 +33,10 @@ __all__ = [
     "serialize_review",
 ]
 
-_HTTP_BAD_GATEWAY = 502
-_HTTP_SERVICE_UNAVAILABLE = 503
+HTTP_BAD_REQUEST = 400
+HTTP_NOT_FOUND = 404
+HTTP_BAD_GATEWAY = 502
+HTTP_SERVICE_UNAVAILABLE = 503
 
 
 def serialize_field(field: ProjectField) -> dict[str, object]:
@@ -126,13 +133,18 @@ class ErrorRule:
         return self.status_code, error_body(self.code, message, self.hint)
 
 
+COMMON_ERROR_RULES: tuple[ErrorRule, ...] = (
+    ErrorRule((JudgeRulesError,), HTTP_SERVICE_UNAVAILABLE, "rules_error"),
+    ErrorRule((LLMConfigError,), HTTP_SERVICE_UNAVAILABLE, "llm_config"),
+    ErrorRule((LLMResponseError,), HTTP_BAD_GATEWAY, "llm_error"),
+)
+
 DASHBOARD_ERROR_RULES: tuple[ErrorRule, ...] = (
-    ErrorRule((GitHubAuthError,), _HTTP_SERVICE_UNAVAILABLE, "github_auth"),
-    ErrorRule((GitHubAccessError,), _HTTP_BAD_GATEWAY, "github_access", PROJECT_ACCESS_HINT),
-    ErrorRule((GitHubError,), _HTTP_BAD_GATEWAY, "github_error"),
-    ErrorRule((JudgeRulesError,), _HTTP_SERVICE_UNAVAILABLE, "rules_error"),
-    ErrorRule((LLMConfigError,), _HTTP_SERVICE_UNAVAILABLE, "llm_config"),
-    ErrorRule((LLMResponseError, RefinementError), _HTTP_BAD_GATEWAY, "llm_error"),
+    ErrorRule((GitHubAuthError,), HTTP_SERVICE_UNAVAILABLE, "github_auth"),
+    ErrorRule((GitHubAccessError,), HTTP_BAD_GATEWAY, "github_access", PROJECT_ACCESS_HINT),
+    ErrorRule((GitHubError,), HTTP_BAD_GATEWAY, "github_error"),
+    *COMMON_ERROR_RULES,
+    ErrorRule((RefinementError,), HTTP_BAD_GATEWAY, "llm_error"),
 )
 
 
@@ -155,6 +167,7 @@ def error_payload(
     exc: Exception,
     *,
     error_mapping: Sequence[ErrorRule] = DASHBOARD_ERROR_RULES,
+    fallback_code: str = "review_failed",
 ) -> tuple[int, dict[str, object]]:
     """Return the HTTP status and JSON body describing an error raised by a backend call.
 
@@ -168,4 +181,4 @@ def error_payload(
     known = _mapped_error_payload(exc, error_mapping)
     if known is not None:
         return known
-    return _HTTP_BAD_GATEWAY, error_body("review_failed", f"{type(exc).__name__}: {exc}")
+    return HTTP_BAD_GATEWAY, error_body(fallback_code, f"{type(exc).__name__}: {exc}")

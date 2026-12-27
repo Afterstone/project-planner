@@ -17,8 +17,13 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from project_planner.web.serialization import (
+    COMMON_ERROR_RULES,
     DASHBOARD_ERROR_RULES,
     EXPECTED_BACKEND_ERRORS,
+    HTTP_BAD_GATEWAY,
+    HTTP_BAD_REQUEST,
+    HTTP_NOT_FOUND,
+    HTTP_SERVICE_UNAVAILABLE,
     ErrorRule,
     error_body,
     error_payload,
@@ -26,8 +31,13 @@ from project_planner.web.serialization import (
 )
 
 __all__ = [
+    "COMMON_ERROR_RULES",
     "DEFAULT_CROSS_ORIGIN_MESSAGE",
     "EXPECTED_BACKEND_ERRORS",
+    "HTTP_BAD_GATEWAY",
+    "HTTP_BAD_REQUEST",
+    "HTTP_NOT_FOUND",
+    "HTTP_SERVICE_UNAVAILABLE",
     "ErrorRule",
     "call_backend",
     "cross_origin_guard",
@@ -43,7 +53,7 @@ _SAME_ORIGIN_FETCH_SITES = frozenset({"same-origin", "none"})
 DEFAULT_CROSS_ORIGIN_MESSAGE = "Review actions must be started from the project-planner page."
 
 
-def reject_cross_origin(request: Request) -> None:
+def reject_cross_origin(request: Request, *, message: str = DEFAULT_CROSS_ORIGIN_MESSAGE) -> None:
     """Reject cross-site browser requests to a route namespace.
 
     Browsers attach ``Sec-Fetch-Site`` to requests. Rejecting cross-site calls stops another
@@ -54,15 +64,15 @@ def reject_cross_origin(request: Request) -> None:
     if fetch_site is not None and fetch_site not in _SAME_ORIGIN_FETCH_SITES:
         raise HTTPException(
             status_code=403,
-            detail=error_body("cross_origin", DEFAULT_CROSS_ORIGIN_MESSAGE),
+            detail=error_body("cross_origin", message),
         )
 
 
-def cross_origin_guard() -> Callable[[Request], None]:
+def cross_origin_guard(message: str = DEFAULT_CROSS_ORIGIN_MESSAGE) -> Callable[[Request], None]:
     """Return a FastAPI dependency that applies :func:`reject_cross_origin`."""
 
     def guard(request: Request) -> None:
-        reject_cross_origin(request)
+        reject_cross_origin(request, message=message)
 
     return guard
 
@@ -72,14 +82,15 @@ def call_backend(
     *,
     error_mapping: Sequence[ErrorRule] = DASHBOARD_ERROR_RULES,
     logger: logging.Logger | None = None,
+    fallback_code: str = "review_failed",
 ) -> _T:
     """Run a backend call and translate failures into readable HTTP error payloads.
 
-    ``error_mapping`` is the extension seam for another route namespace: pass its own
-    :class:`ErrorRule` sequence to map its domain errors without touching the dashboard rules.
-    Exception types covered by that mapping count as expected and are not logged with a
-    traceback; any other error is logged and falls back to the dashboard ``review_failed``
-    envelope code.
+    ``error_mapping`` and ``fallback_code`` are the extension seams for another route namespace:
+    pass its own :class:`ErrorRule` sequence and fallback code to map its errors without
+    touching the dashboard rules. Exception types covered by that mapping count as expected and
+    are not logged with a traceback; any other error is logged and falls back to the namespace's
+    fallback envelope code (the dashboard default is ``review_failed``).
     """
     expected_errors = expected_error_types(error_mapping)
     try:
@@ -87,7 +98,7 @@ def call_backend(
     except Exception as exc:
         if not isinstance(exc, expected_errors):
             (logger or _LOGGER).exception("Unexpected backend error in the web API")
-        status_code, body = error_payload(exc, error_mapping=error_mapping)
+        status_code, body = error_payload(exc, error_mapping=error_mapping, fallback_code=fallback_code)
         raise HTTPException(status_code=status_code, detail=body) from exc
 
 

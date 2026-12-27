@@ -74,6 +74,10 @@ db.sqlite3
 db.sqlite3-journal
 db.sqlite3-wal
 db.sqlite3-shm
+training.db
+training.db-journal
+training.db-wal
+training.db-shm
 
 # Flask stuff:
 instance/

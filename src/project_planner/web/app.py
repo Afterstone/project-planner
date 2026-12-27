@@ -26,6 +26,7 @@ from project_planner.github import ProjectInfo, ProjectItem
 from project_planner.llm import describe_llm
 from project_planner.refinement import ConversationMessage
 from project_planner.service import BacklogService, ItemReview, ReviewReport
+from project_planner.training import TrainingAssembly, TrainingService
 from project_planner.web.conventions import (
     EXPECTED_BACKEND_ERRORS,
     call_backend,
@@ -42,6 +43,7 @@ from project_planner.web.serialization import (
     serialize_report_summary,
     serialize_review,
 )
+from project_planner.web.training_app import create_training_app
 
 __all__ = [
     "STATIC_DIR",
@@ -198,12 +200,18 @@ def _review_event_stream(service_factory: ServiceFactory) -> Iterator[str]:
         cancelled.set()
 
 
-def create_app(settings: Settings | None = None, *, service_factory: ServiceFactory | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    service_factory: ServiceFactory | None = None,
+    training_service_factory: Callable[[], TrainingService] | None = None,
+) -> FastAPI:
     """Build the FastAPI application.
 
     ``settings`` defaults to the process settings, and ``service_factory`` defaults to a
     factory that builds a :class:`BacklogService` from those settings. Tests inject a fake
-    service factory through the keyword argument.
+    service factory through the keyword argument. The synthetic training vertical is mounted
+    under ``/training`` with its own static page and service factory.
     """
     resolved_settings = settings or get_settings()
     factory: ServiceFactory = service_factory or ReviewAssembly(resolved_settings, eager=False).service
@@ -264,4 +272,6 @@ def create_app(settings: Settings | None = None, *, service_factory: ServiceFact
         return sse_response(_review_event_stream(factory))
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    training_factory = training_service_factory or TrainingAssembly(resolved_settings).service
+    app.mount("/training", create_training_app(resolved_settings, service_factory=training_factory))
     return app

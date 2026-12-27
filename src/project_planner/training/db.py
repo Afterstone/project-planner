@@ -1,0 +1,166 @@
+"""SQLModel tables, SQLite engine setup, and Alembic migration entry point."""
+
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Engine, Enum, Index, UniqueConstraint, create_engine, event, inspect, text
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
+from sqlmodel import Field, Relationship, Session, SQLModel
+
+from project_planner.training.models import Provenance, utc_now
+
+__all__ = [
+    "MIGRATIONS_DIR",
+    "ProjectBoardItemRow",
+    "RubricDimensionRow",
+    "RubricVersionRow",
+    "TrainingDatabase",
+    "alembic_config",
+    "upgrade_database",
+]
+
+MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+_SQLITE_DATABASE_PREFIX = "sqlite"
+
+
+class _Cursor(Protocol):
+    def execute(self, statement: str) -> object: ...
+
+    def close(self) -> None: ...
+
+
+class _DbapiConnection(Protocol):
+    def cursor(self) -> _Cursor: ...
+
+
+class RubricVersionRow(SQLModel, table=True):
+    """Persisted immutable **Rubric Version** row."""
+
+    __tablename__ = "rubric_versions"
+    __table_args__ = (
+        CheckConstraint("version_number > 0", name="ck_rubric_versions_positive_number"),
+        Index("uq_rubric_versions_single_active", "is_active", unique=True, sqlite_where=text("is_active = 1")),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    version_number: int = Field(index=True, unique=True)
+    is_active: bool = Field(default=False, index=True)
+    created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
+    dimensions: list["RubricDimensionRow"] = Relationship(
+        back_populates="rubric_version",
+        sa_relationship_kwargs={"cascade": "all, delete-orphan", "order_by": "RubricDimensionRow.position"},
+    )
+
+
+class RubricDimensionRow(SQLModel, table=True):
+    """Persisted quality dimension belonging to one **Rubric Version**."""
+
+    __tablename__ = "rubric_dimensions"
+    __table_args__ = (
+        UniqueConstraint("rubric_version_id", "position", name="uq_rubric_dimensions_version_position"),
+        UniqueConstraint("rubric_version_id", "name", name="uq_rubric_dimensions_version_name"),
+        CheckConstraint("position >= 0", name="ck_rubric_dimensions_non_negative_position"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    rubric_version_id: int = Field(foreign_key="rubric_versions.id", index=True, ondelete="CASCADE")
+    position: int = Field(default=0)
+    name: str
+    descriptor: str
+    anchors: list[str] = Field(sa_column=Column(JSON, nullable=False))
+    rubric_version: RubricVersionRow | None = Relationship(back_populates="dimensions")
+
+
+def _provenance_values(enum_class: type[Provenance]) -> list[str]:
+    return [member.value for member in enum_class]
+
+
+def _provenance_column_type() -> Enum:
+    return Enum(
+        Provenance,
+        name="ck_project_board_items_provenance",
+        native_enum=False,
+        create_constraint=True,
+        values_callable=_provenance_values,
+    )
+
+
+class ProjectBoardItemRow(SQLModel, table=True):
+    """Persisted **Project Board Item** with a real/synthetic **Provenance** discriminator."""
+
+    __tablename__ = "project_board_items"
+
+    id: int | None = Field(default=None, primary_key=True)
+    item_type: str
+    title: str
+    description: str = Field(default="")
+    provenance: Provenance = Field(sa_column=Column(_provenance_column_type(), nullable=False, index=True))
+    provenance_metadata: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    rubric_version_id: int | None = Field(default=None, foreign_key="rubric_versions.id", index=True)
+    created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
+
+
+def _enable_sqlite_foreign_keys(dbapi_connection: _DbapiConnection, _connection_record: object) -> None:
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=ON")
+    finally:
+        cursor.close()
+
+
+def create_engine_for_url(database_url: str) -> Engine:
+    """Create a SQLAlchemy engine for the vertical's SQLite database URL."""
+    if not database_url.strip():
+        raise ValueError("A training database URL is required.")
+    is_sqlite = database_url.startswith(_SQLITE_DATABASE_PREFIX)
+    connect_args: dict[str, Any] = {"check_same_thread": False} if is_sqlite else {}
+    engine = create_engine(database_url, connect_args=connect_args, poolclass=NullPool, future=True)
+    if is_sqlite:
+        event.listen(engine, "connect", _enable_sqlite_foreign_keys)
+    return engine
+
+
+def alembic_config(database_url: str) -> Config:
+    """Build an Alembic config pointing at the vertical's migration scripts."""
+    config = Config()
+    config.set_main_option("script_location", str(MIGRATIONS_DIR))
+    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+    return config
+
+
+def upgrade_database(database_url: str, revision: str = "head") -> None:
+    """Initialize or upgrade a SQLite database to the requested Alembic revision."""
+    command.upgrade(alembic_config(database_url), revision)
+
+
+class TrainingDatabase:
+    """Owns the engine and session factory for one training SQLite database."""
+
+    def __init__(self, database_url: str, *, migrate: bool = True) -> None:
+        if migrate:
+            upgrade_database(database_url)
+        self.database_url = database_url
+        self.engine = create_engine_for_url(database_url)
+        self._session_factory = sessionmaker(bind=self.engine, class_=Session, expire_on_commit=False)
+
+    def session(self) -> Session:
+        """Return a new SQLAlchemy/SQLModel session."""
+        return self._session_factory()
+
+    def table_names(self) -> set[str]:
+        """Return the tables currently present in the database."""
+        return set(inspect(self.engine).get_table_names())
+
+    def dispose(self) -> None:
+        """Close pooled connections."""
+        self.engine.dispose()
+
+    def __enter__(self) -> "TrainingDatabase":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.dispose()
