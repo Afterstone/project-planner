@@ -5,12 +5,15 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from project_planner.training import (
+    GradingDimensionResult,
+    GradingResult,
     ProjectBoardItem,
     QualityProfile,
     RubricDimension,
     RubricVersion,
     Run,
     SamplingConfig,
+    TrainingExample,
     TriageDimensionResult,
     TriageItem,
     TriageResult,
@@ -22,10 +25,13 @@ __all__ = [
     "RubricDimensionPayload",
     "SamplingConfigRequest",
     "TriageItemRequest",
+    "serialize_grading_dimension_result",
+    "serialize_grading_result",
     "serialize_project_board_item",
     "serialize_quality_profile",
     "serialize_rubric_version",
     "serialize_run",
+    "serialize_training_example",
     "serialize_triage_dimension_result",
     "serialize_triage_result",
 ]
@@ -117,6 +123,38 @@ def serialize_project_board_item(item: ProjectBoardItem) -> dict[str, object]:
         "target_quality_profile": None if profile is None else serialize_quality_profile(profile),
         "generation_run_id": item.generation_run_id,
         "created_at": item.created_at.isoformat(),
+    }
+
+
+def serialize_grading_dimension_result(result: GradingDimensionResult) -> dict[str, object]:
+    """Serialize one **Rubric** dimension's **Grading** score and feedback."""
+    return {"name": result.name, "score": result.score, "feedback": result.feedback}
+
+
+def serialize_grading_result(result: GradingResult) -> dict[str, object]:
+    """Serialize a persisted **Grading** result for the training web API."""
+    return {
+        "id": result.id,
+        "item_id": result.item_id,
+        "rubric_version_id": result.rubric_version_id,
+        "grading_run_id": result.grading_run_id,
+        "format_adherence": result.format_adherence,
+        "aggregate_score": result.aggregate_score,
+        "created_at": result.created_at.isoformat(),
+        "dimensions": [serialize_grading_dimension_result(dimension) for dimension in result.dimensions],
+    }
+
+
+def serialize_training_example(example: TrainingExample) -> dict[str, object]:
+    """Serialize a graded **Training Example** in the shared **Dataset**."""
+    return {
+        "item": serialize_project_board_item(example.item),
+        "grading": serialize_grading_result(example.grading),
+        "aggregate_target": example.aggregate_target,
+        "aggregate_grade": example.aggregate_grade,
+        "quality_band": example.quality_band.value,
+        "target_grade_delta": example.target_grade_delta,
+        "target_grade_disagreement": example.has_target_grade_disagreement(),
     }
 
 

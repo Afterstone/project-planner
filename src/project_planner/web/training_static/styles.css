@@ -284,7 +284,8 @@ label {
 }
 
 input,
-textarea {
+textarea,
+select {
   font: inherit;
   color: var(--ink);
   border: 1px solid var(--border);
@@ -475,6 +476,51 @@ textarea {
   font-size: 0.85rem;
 }
 
+.grading-actions {
+  margin-top: 0.9rem;
+}
+
+.grading-run-heading {
+  align-items: center;
+  margin-top: 1rem;
+}
+
+.grading-run-heading h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.dataset-filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  gap: 0.75rem;
+  align-items: end;
+  margin-top: 0.9rem;
+}
+
+.dataset-filter-actions {
+  align-self: end;
+}
+
+.dataset-examples {
+  display: grid;
+  gap: 0.9rem;
+  margin-top: 0.9rem;
+}
+
+.dataset-dimension-table {
+  margin-top: 0.35rem;
+}
+
+.dataset-dimension-table th:first-child {
+  width: auto;
+}
+
+.dataset-dimension-table td:nth-child(2),
+.dataset-dimension-table td:nth-child(3) {
+  white-space: nowrap;
+}
+
 @media (max-width: 720px) {
   .topbar,
   .toolbar-panel,
@@ -486,7 +532,8 @@ textarea {
   .editor-grid,
   .anchor-grid,
   .sampling-grid,
-  .mix-grid {
+  .mix-grid,
+  .dataset-filters {
     grid-template-columns: 1fr;
   }
 }

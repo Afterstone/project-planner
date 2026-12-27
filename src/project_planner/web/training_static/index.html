@@ -15,6 +15,7 @@
       <nav class="tabs" aria-label="Training views">
         <button class="tab active" type="button" data-view="rubric" aria-current="page" data-keep-enabled="true">Rubric</button>
         <button class="tab" type="button" data-view="generate" data-keep-enabled="true">Generate/grade</button>
+        <button class="tab" type="button" data-view="dataset" data-keep-enabled="true">Dataset</button>
         <button class="tab" type="button" data-view="triage" data-keep-enabled="true">Triage</button>
       </nav>
     </header>
@@ -128,6 +129,27 @@
           <div id="run-history" class="versions-list"></div>
         </section>
 
+        <section class="panel" aria-labelledby="grading-heading">
+          <div class="section-head">
+            <div>
+              <h2 id="grading-heading">Grading</h2>
+              <p class="muted">Run independent strong-model Grading for ungraded Synthetic Project Board Items against each item's Rubric Version. Status, progress, timestamps, and errors are persisted in SQLite.</p>
+            </div>
+            <span id="ungraded-count-badge" class="badge">0 ungraded</span>
+          </div>
+          <div class="actions grading-actions">
+            <button id="start-grading-button" class="primary" type="button">Start grading Run</button>
+          </div>
+          <div class="section-head grading-run-heading">
+            <h3>Grading Run</h3>
+            <span id="grading-run-status-badge" class="badge">No Run</span>
+          </div>
+          <div id="grading-run" class="run-panel">
+            <p class="muted">Start a grading Run to grade ungraded Synthetic Project Board Items.</p>
+          </div>
+          <div id="grading-run-history" class="versions-list"></div>
+        </section>
+
         <section class="panel" aria-labelledby="synthetic-items-heading">
           <div class="section-head">
             <div>
@@ -138,6 +160,73 @@
           </div>
           <div id="generation-items" class="generation-items">
             <p class="muted">No Synthetic Project Board Items yet.</p>
+          </div>
+        </section>
+      </div>
+
+      <div id="dataset-view" class="view" hidden>
+        <section class="panel toolbar-panel" aria-labelledby="dataset-heading">
+          <div>
+            <h2 id="dataset-heading">Dataset</h2>
+            <p class="muted">Browse graded Synthetic Project Board Items as Training Examples in one shared Dataset. Compare requested Quality Profiles with independent Grading results and filter by Item Type, Rubric Version, quality band, and target–grade disagreement.</p>
+          </div>
+          <span id="dataset-count-badge" class="badge">0 examples</span>
+        </section>
+
+        <section class="panel" aria-labelledby="dataset-filters-heading">
+          <div class="section-head">
+            <h2 id="dataset-filters-heading">Filters</h2>
+          </div>
+          <form id="dataset-filters" class="dataset-filters">
+            <label>
+              Item Type
+              <select id="dataset-filter-item-type" name="item_type">
+                <option value="">All Item Types</option>
+                <option value="user_story">User story</option>
+                <option value="bug">Bug</option>
+                <option value="incident">Incident</option>
+                <option value="change_request">Change request</option>
+                <option value="issue">Issue</option>
+              </select>
+            </label>
+            <label>
+              Rubric Version
+              <select id="dataset-filter-rubric-version" name="rubric_version_id">
+                <option value="">All Rubric Versions</option>
+              </select>
+            </label>
+            <label>
+              Quality band
+              <select id="dataset-filter-quality-band" name="quality_band">
+                <option value="">All quality bands</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select>
+            </label>
+            <label>
+              Target–grade disagreement
+              <select id="dataset-filter-disagreement" name="disagreement">
+                <option value="">All</option>
+                <option value="false">Agree (within tolerance)</option>
+                <option value="true">Disagree</option>
+              </select>
+            </label>
+            <div class="actions dataset-filter-actions">
+              <button id="refresh-dataset-button" class="primary" type="submit">Apply filters</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel" aria-labelledby="dataset-examples-heading">
+          <div class="section-head">
+            <div>
+              <h2 id="dataset-examples-heading">Training Examples</h2>
+              <p class="muted">Each graded Synthetic Project Board Item retains its requested Quality Profile and independent Grading result.</p>
+            </div>
+          </div>
+          <div id="dataset-examples" class="dataset-examples">
+            <p class="muted">No graded Synthetic Project Board Items yet. Start a grading Run on the Generate/grade view.</p>
           </div>
         </section>
       </div>

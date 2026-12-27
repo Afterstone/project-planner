@@ -415,14 +415,16 @@ The vertical's single SQLite database is initialized and upgraded through Alembi
 first use (`src/project_planner/training/migrations/`). It stores **Project Board Item** records
 with a real/synthetic **Provenance** discriminator, target **Quality Profile** scores, generator
 model and sampling context metadata, **Rubric Versions**, and their quality dimensions
-(descriptors plus 1–10 anchors), plus persisted **Triage** results with their per-dimension
-scores and feedback, **Rubric Version** reference, and baseline artifact marker, and persisted
-**Runs** with status, progress, timestamps, configuration, and readable errors.
+(descriptors plus 1–10 anchors), plus persisted independent **Grading** results and their
+per-dimension scores, feedback, **Format Adherence**, and **Rubric Version** reference, persisted
+**Triage** results with their per-dimension scores and feedback, **Rubric Version** reference, and
+baseline artifact marker, and persisted **Runs** with status, progress, timestamps,
+configuration, and readable errors.
 Set `TRAINING_DATABASE_URL` to use another SQLite file.
 
 `TrainingService` in `training/service.py` is the single application service facade (kept
-CLI-ready for later). The training page at `/training/` has **Rubric**, **Generate/grade**, and
-**Triage** views. The **Rubric** view lets you:
+CLI-ready for later). The training page at `/training/` has **Rubric**, **Generate/grade**,
+**Dataset**, and **Triage** views. The **Rubric** view lets you:
 
 - View the active **Rubric Version** and version history.
 - Regenerate a new active **Rubric Version** from the current judge rules using the
@@ -445,6 +447,20 @@ The **Generate/grade** view lets you:
 - Inspect persisted **Run** history and **Synthetic Project Board Items** after a
   page reload, including target per-dimension scores, aggregate target, **Item Type**,
   **Rubric Version**, generator model, and sampling context in **Provenance** metadata.
+- Start an independent grading **Run** over ungraded **Synthetic Project Board Items**. Grading
+  fans out one predictor per **Rubric** dimension in parallel against each item's own
+  **Rubric Version** with the strong-role model (`LLM_STRONG_*`), stores 1–10 scores,
+  feedback, and **Format Adherence**, and reports live progress over Server-Sent Events with
+  persisted readable errors.
+
+The **Dataset** view lets you:
+
+- Browse graded **Synthetic Project Board Items** as **Training Examples** in one shared
+  **Dataset** (no named datasets or permanent split assignment).
+- Filter by **Item Type**, **Rubric Version**, quality band, and target–grade disagreement.
+- Compare each item's requested **Quality Profile** with its independent **Grading** result,
+  including aggregate target, aggregate grade, per-dimension scores, **Format Adherence**, and
+  visible target–grade disagreement.
 
 The **Triage** view lets you:
 
@@ -474,3 +490,8 @@ Training API endpoints (mounted under `/training`):
 | `POST /training/api/generation/runs` | Configure sampling and start a background generation **Run** |
 | `GET /training/api/generation/runs/{id}` | Retrieve a persisted generation **Run** and its **Synthetic Project Board Items** |
 | `GET /training/api/generation/runs/{id}/stream` | Server-Sent Events stream of generation **Run** progress (`progress`, `done`, `failed`) |
+| `GET /training/api/grading` | Persisted grading **Runs** and ungraded **Synthetic Project Board Items** |
+| `POST /training/api/grading/runs` | Start a background grading **Run** over ungraded **Synthetic Project Board Items** |
+| `GET /training/api/grading/runs/{id}` | Retrieve a persisted grading **Run** and its **Grading** results |
+| `GET /training/api/grading/runs/{id}/stream` | Server-Sent Events stream of grading **Run** progress (`progress`, `done`, `failed`) |
+| `GET /training/api/dataset` | Browse graded **Training Examples** with optional `item_type`, `rubric_version_id`, `quality_band`, and `disagreement` filters |

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __all__ = [
     "GenerationValidationError",
+    "GradingValidationError",
     "NoActiveRubricVersionError",
     "RubricValidationError",
     "RubricVersionNotFoundError",
@@ -20,6 +21,10 @@ class TrainingError(RuntimeError):
 
 class GenerationValidationError(TrainingError):
     """Raised when generation sampling settings or model output are invalid."""
+
+
+class GradingValidationError(TrainingError):
+    """Raised when Grading results or Dataset filters are invalid."""
 
 
 class RunNotFoundError(TrainingError):

@@ -14,6 +14,7 @@ from project_planner.config import Settings
 from project_planner.judge_rules import RuleFileError
 from project_planner.llm import LLMConfigError
 from project_planner.training import QualityProfile, RunStatus, SamplingConfig, TrainingAssembly, TriageItem
+from project_planner.training.db import ProjectBoardItemRow, TrainingDatabase
 
 
 def _settings(tmp_path: Path, **overrides: object) -> Settings:
@@ -91,6 +92,36 @@ def test_assembly_wires_strong_generation_role_and_failed_run_reports_missing_mo
     assert failed.status == RunStatus.FAILED
     assert "LLM_STRONG_MODEL is not set" in (failed.error or "")
     assert service.list_project_board_items() == ()
+    service.close()
+
+
+def test_assembly_wires_strong_grading_role_and_failed_run_reports_missing_model(tmp_path: Path) -> None:
+    database_url = f"sqlite:///{tmp_path / 'training.db'}"
+    assembly = TrainingAssembly(_settings(tmp_path))
+    service = assembly.service()
+    created = service.create_rubric_version((dimension("Clarity"),))
+    service.activate_rubric_version(created.id)
+    with TrainingDatabase(database_url, migrate=False) as database, database.session() as session:
+        session.add(
+            ProjectBoardItemRow(
+                item_type="issue",
+                title="Ungraded item",
+                description="Needs a grade.",
+                provenance="synthetic",
+                provenance_metadata={},
+                rubric_version_id=created.id,
+                target_scores={"Clarity": 5},
+                target_aggregate_score=5.0,
+            )
+        )
+        session.commit()
+
+    started = service.start_grading()
+    failed = service.wait_for_grading_run(started.id, timeout=5)
+
+    assert failed.status == RunStatus.FAILED
+    assert "LLM_STRONG_MODEL is not set" in (failed.error or "")
+    assert service.list_grading_results() == ()
     service.close()
 
 

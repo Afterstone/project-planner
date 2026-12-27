@@ -18,10 +18,16 @@ from project_planner.llm import LLMConfigError
 from project_planner.llm_response import LLMResponseError
 from project_planner.training import (
     BASELINE_TRIAGER_ARTIFACT,
+    DEFAULT_TARGET_GRADE_TOLERANCE,
+    GRADING_RUN_KIND,
     GenerationValidationError,
+    GradingDimensionResult,
+    GradingResult,
+    GradingValidationError,
     NoActiveRubricVersionError,
     ProjectBoardItem,
     Provenance,
+    QualityBand,
     QualityProfile,
     RubricDimension,
     RubricValidationError,
@@ -31,6 +37,7 @@ from project_planner.training import (
     RunNotFoundError,
     RunStatus,
     SamplingConfig,
+    TrainingExample,
     TriageDimensionResult,
     TriageItem,
     TriageResult,
@@ -169,6 +176,50 @@ def _serialized_item(item: ProjectBoardItem) -> dict[str, object]:
     }
 
 
+def _grading_result(result_id: int = 5, *, item_id: int = 11, run_id: int = 3) -> GradingResult:
+    return GradingResult(
+        id=result_id,
+        item_id=item_id,
+        rubric_version_id=1,
+        grading_run_id=run_id,
+        dimensions=(
+            GradingDimensionResult(name="Clarity", score=8, feedback="Clear goal."),
+            GradingDimensionResult(name="Scope", score=6, feedback="Scope is broad."),
+        ),
+        format_adherence=True,
+        created_at=_CREATED_AT,
+    )
+
+
+def _serialized_grading(result: GradingResult) -> dict[str, object]:
+    return {
+        "id": result.id,
+        "item_id": result.item_id,
+        "rubric_version_id": result.rubric_version_id,
+        "grading_run_id": result.grading_run_id,
+        "format_adherence": result.format_adherence,
+        "aggregate_score": result.aggregate_score,
+        "created_at": result.created_at.isoformat(),
+        "dimensions": [{"name": item.name, "score": item.score, "feedback": item.feedback} for item in result.dimensions],
+    }
+
+
+def _example(item_id: int = 11, *, run_id: int = 3) -> TrainingExample:
+    return TrainingExample(item=_item(item_id, run_id=run_id), grading=_grading_result(item_id=item_id, run_id=run_id))
+
+
+def _serialized_example(example: TrainingExample) -> dict[str, object]:
+    return {
+        "item": _serialized_item(example.item),
+        "grading": _serialized_grading(example.grading),
+        "aggregate_target": example.aggregate_target,
+        "aggregate_grade": example.aggregate_grade,
+        "quality_band": example.quality_band.value,
+        "target_grade_delta": example.target_grade_delta,
+        "target_grade_disagreement": example.has_target_grade_disagreement(),
+    }
+
+
 def _sampling_payload() -> dict[str, object]:
     return {
         "count": 2,
@@ -209,6 +260,23 @@ class _FakeTrainingService:
         self.stream_calls: list[int] = []
         self.list_items_run_ids: list[int | None] = []
         self.list_items_provenances: list[Provenance | None] = []
+        self.grading_runs: list[Run] = []
+        self.grading_results: list[GradingResult] = []
+        self.ungraded_items: list[ProjectBoardItem] = []
+        self.dataset_examples: list[TrainingExample] = []
+        self.start_grading_calls = 0
+        self.start_grading_error: Exception | None = None
+        self.next_grading_run: Run | None = None
+        self.list_grading_error: Exception | None = None
+        self.get_grading_error: Exception | None = None
+        self.list_grading_results_error: Exception | None = None
+        self.list_ungraded_error: Exception | None = None
+        self.list_grading_results_run_ids: list[int | None] = []
+        self.stream_grading_snapshots: list[Run] = []
+        self.stream_grading_error: Exception | None = None
+        self.stream_grading_calls: list[int] = []
+        self.list_dataset_error: Exception | None = None
+        self.list_dataset_calls: list[dict[str, object]] = []
 
     def _active(self) -> RubricVersion | None:
         return next((version for version in self.versions if version.is_active), None)
@@ -321,6 +389,67 @@ class _FakeTrainingService:
         if self.stream_error is not None:
             raise self.stream_error
         return iter(self.stream_snapshots)
+
+    def start_grading(self) -> Run:
+        self.start_grading_calls += 1
+        if self.start_grading_error is not None:
+            raise self.start_grading_error
+        run = self.next_grading_run or _run(len(self.grading_runs) + 1, status=RunStatus.PENDING, completed=0, total=1)
+        run = replace(run, kind=GRADING_RUN_KIND)
+        self.grading_runs.append(run)
+        return run
+
+    def list_grading_runs(self) -> tuple[Run, ...]:
+        if self.list_grading_error is not None:
+            raise self.list_grading_error
+        return tuple(self.grading_runs)
+
+    def get_grading_run(self, run_id: int) -> Run:
+        if self.get_grading_error is not None:
+            raise self.get_grading_error
+        run = next((candidate for candidate in self.grading_runs if candidate.id == run_id), None)
+        if run is None:
+            raise RunNotFoundError(f"Run {run_id} does not exist.")
+        return run
+
+    def list_grading_results(self, *, run_id: int | None = None) -> tuple[GradingResult, ...]:
+        self.list_grading_results_run_ids.append(run_id)
+        if self.list_grading_results_error is not None:
+            raise self.list_grading_results_error
+        return tuple(result for result in self.grading_results if run_id is None or result.grading_run_id == run_id)
+
+    def list_ungraded_synthetic_items(self) -> tuple[ProjectBoardItem, ...]:
+        if self.list_ungraded_error is not None:
+            raise self.list_ungraded_error
+        return tuple(self.ungraded_items)
+
+    def stream_grading_run(self, run_id: int) -> Iterator[Run]:
+        self.stream_grading_calls.append(run_id)
+        if self.stream_grading_error is not None:
+            raise self.stream_grading_error
+        return iter(self.stream_grading_snapshots)
+
+    def list_dataset(
+        self,
+        *,
+        item_type: str | None = None,
+        rubric_version_id: int | None = None,
+        quality_band: QualityBand | str | None = None,
+        disagreement: bool | None = None,
+        tolerance: float = DEFAULT_TARGET_GRADE_TOLERANCE,
+    ) -> tuple[TrainingExample, ...]:
+        self.list_dataset_calls.append(
+            {
+                "item_type": item_type,
+                "rubric_version_id": rubric_version_id,
+                "quality_band": quality_band,
+                "disagreement": disagreement,
+                "tolerance": tolerance,
+            }
+        )
+        if self.list_dataset_error is not None:
+            raise self.list_dataset_error
+        return tuple(self.dataset_examples)
 
 
 def _client(service: _FakeTrainingService) -> TestClient:
@@ -881,3 +1010,220 @@ def test_generation_stream_rejects_cross_site_requests() -> None:
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "cross_origin"
+
+
+def test_training_page_includes_dataset_view_and_grading_controls() -> None:
+    client = _client(_FakeTrainingService())
+
+    index = client.get("/")
+    script = client.get("/static/app.js")
+
+    assert index.status_code == 200
+    assert "Dataset" in index.text
+    assert "dataset-view" in index.text
+    assert "grading-run" in index.text
+    assert "dataset-filters" in index.text
+    assert script.status_code == 200
+    assert "api/dataset" in script.text
+    assert "api/grading" in script.text
+    assert "EventSource" in script.text
+    assert "renderDataset" in script.text
+
+
+def test_get_grading_returns_runs_and_ungraded_synthetic_items() -> None:
+    run = replace(_run(3, status=RunStatus.COMPLETED, completed=1, total=1), kind=GRADING_RUN_KIND)
+    item = _item(11, run_id=1)
+    service = _FakeTrainingService()
+    service.grading_runs = [run]
+    service.ungraded_items = [item]
+
+    response = _client(service).get("/api/grading")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "runs": [_serialized_run(run)],
+        "ungraded_items": [_serialized_item(item)],
+    }
+
+
+def test_post_grading_runs_starts_grading_and_rejects_cross_site_requests() -> None:
+    service = _FakeTrainingService((_version(1, 1, active=True),))
+    service.next_grading_run = replace(_run(7, status=RunStatus.PENDING, completed=0, total=2), kind=GRADING_RUN_KIND)
+    client = _client(service)
+
+    rejected = client.post("/api/grading/runs", headers={"Sec-Fetch-Site": "cross-site"})
+    accepted = client.post("/api/grading/runs", headers={"Sec-Fetch-Site": "same-origin"})
+
+    assert rejected.status_code == 403
+    assert rejected.json()["error"]["code"] == "cross_origin"
+    assert service.start_grading_calls == 1
+    assert accepted.status_code == 201
+    assert accepted.json() == {"run": _serialized_run(service.next_grading_run)}
+
+
+def test_get_grading_run_returns_run_and_its_results() -> None:
+    run = replace(_run(3, status=RunStatus.COMPLETED, completed=1, total=1), kind=GRADING_RUN_KIND)
+    result = _grading_result(5, item_id=11, run_id=3)
+    other = _grading_result(6, item_id=12, run_id=4)
+    service = _FakeTrainingService()
+    service.grading_runs = [run]
+    service.grading_results = [result, other]
+
+    response = _client(service).get("/api/grading/runs/3")
+
+    assert response.status_code == 200
+    assert response.json() == {"run": _serialized_run(run), "results": [_serialized_grading(result)]}
+    assert service.list_grading_results_run_ids == [3]
+
+
+def test_grading_start_and_run_lookup_map_domain_errors_to_readable_envelopes() -> None:
+    service = _FakeTrainingService((_version(1, 1, active=True),))
+    client = _client(service)
+
+    service.start_grading_error = NoActiveRubricVersionError("No active Rubric Version is available for Grading.")
+    no_active = client.post("/api/grading/runs")
+
+    service.get_grading_error = RunNotFoundError("Run 99 does not exist.")
+    missing = client.get("/api/grading/runs/99")
+
+    assert no_active.status_code == 409
+    assert no_active.json() == {
+        "error": {
+            "code": "no_active_rubric",
+            "message": "No active Rubric Version is available for Grading.",
+            "hint": "Derive or activate a Rubric Version on the Rubric view, then start a grading Run.",
+        }
+    }
+    assert missing.status_code == 404
+    assert missing.json() == {
+        "error": {
+            "code": "run_not_found",
+            "message": "Run 99 does not exist.",
+            "hint": "Refresh the grading Runs and try again.",
+        }
+    }
+
+
+def test_grading_stream_emits_progress_until_done() -> None:
+    pending = replace(_run(3, status=RunStatus.PENDING, completed=0, total=2), kind=GRADING_RUN_KIND, started_at=None, finished_at=None)
+    running = replace(_run(3, status=RunStatus.RUNNING, completed=1, total=2), kind=GRADING_RUN_KIND, started_at=_CREATED_AT, finished_at=None)
+    completed = replace(_run(3, status=RunStatus.COMPLETED, completed=2, total=2), kind=GRADING_RUN_KIND)
+    service = _FakeTrainingService()
+    service.grading_runs = [completed]
+    service.stream_grading_snapshots = [pending, running, completed]
+
+    response = _client(service).get("/api/grading/runs/3/stream")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = _parse_sse(response.text)
+    assert [name for name, _ in events] == ["progress", "progress", "progress", "done"]
+    assert [data["run"]["status"] for name, data in events if name == "progress"] == ["pending", "running", "completed"]
+    assert events[-1][1] == {"run": _serialized_run(completed)}
+    assert service.stream_grading_calls == [3]
+
+
+def test_grading_stream_emits_failed_event_with_persisted_error() -> None:
+    running = replace(_run(3, status=RunStatus.RUNNING, completed=1, total=2), kind=GRADING_RUN_KIND, started_at=_CREATED_AT, finished_at=None)
+    failed = replace(_run(3, status=RunStatus.FAILED, completed=1, total=2, error="grader unavailable"), kind=GRADING_RUN_KIND)
+    service = _FakeTrainingService()
+    service.grading_runs = [failed]
+    service.stream_grading_snapshots = [running, failed]
+
+    response = _client(service).get("/api/grading/runs/3/stream")
+
+    assert response.status_code == 200
+    events = _parse_sse(response.text)
+    assert [name for name, _ in events] == ["progress", "progress", "failed"]
+    assert events[-1][1]["run"] == _serialized_run(failed)
+    assert events[-1][1]["error"] == {
+        "code": "grading_failed",
+        "message": "grader unavailable",
+        "hint": "",
+    }
+
+
+def test_grading_stream_maps_unknown_run_and_rejects_cross_site_requests() -> None:
+    service = _FakeTrainingService()
+    service.stream_grading_error = RunNotFoundError("Run 99 does not exist.")
+    client = _client(service)
+
+    missing = client.get("/api/grading/runs/99/stream")
+    cross_site = client.get("/api/grading/runs/3/stream", headers={"Sec-Fetch-Site": "cross-site"})
+
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "run_not_found"
+    assert cross_site.status_code == 403
+    assert cross_site.json()["error"]["code"] == "cross_origin"
+
+
+def test_get_dataset_returns_examples_and_passes_filters_to_service() -> None:
+    service = _FakeTrainingService()
+    example = _example(11)
+    service.dataset_examples = [example]
+    client = _client(service)
+
+    unfiltered = client.get("/api/dataset")
+    filtered = client.get(
+        "/api/dataset",
+        params={"item_type": "user_story", "rubric_version_id": 1, "quality_band": "medium", "disagreement": "true"},
+    )
+
+    assert unfiltered.status_code == 200
+    assert unfiltered.json() == {"examples": [_serialized_example(example)]}
+    assert filtered.status_code == 200
+    assert filtered.json() == {"examples": [_serialized_example(example)]}
+    assert service.list_dataset_calls == [
+        {
+            "item_type": None,
+            "rubric_version_id": None,
+            "quality_band": None,
+            "disagreement": None,
+            "tolerance": DEFAULT_TARGET_GRADE_TOLERANCE,
+        },
+        {
+            "item_type": "user_story",
+            "rubric_version_id": 1,
+            "quality_band": QualityBand.MEDIUM,
+            "disagreement": True,
+            "tolerance": DEFAULT_TARGET_GRADE_TOLERANCE,
+        },
+    ]
+
+
+def test_dataset_maps_invalid_filter_errors_to_readable_envelopes() -> None:
+    service = _FakeTrainingService()
+    service.list_dataset_error = GradingValidationError("Unknown quality band 'excellent'. Expected one of: low, medium, high.")
+    client = _client(service)
+
+    response = client.get("/api/dataset", params={"quality_band": "low"})
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "error": {
+            "code": "invalid_grading",
+            "message": "Unknown quality band 'excellent'. Expected one of: low, medium, high.",
+            "hint": "Select a valid Item Type, Rubric Version, quality band, and target-grade disagreement filter.",
+        }
+    }
+
+
+def test_main_app_mounts_grading_and_dataset_under_training_namespace() -> None:
+    service = _FakeTrainingService((_version(1, 1, active=True),))
+    service.dataset_examples = [_example(11)]
+    app = create_app(
+        settings=_settings(),
+        training_service_factory=lambda: cast("object", service),  # type: ignore[arg-type,return-value]
+    )
+    client = TestClient(app)
+
+    grading = client.get("/training/api/grading")
+    dataset = client.get("/training/api/dataset")
+    start = client.post("/training/api/grading/runs")
+
+    assert grading.status_code == 200
+    assert grading.json() == {"runs": [], "ungraded_items": []}
+    assert dataset.status_code == 200
+    assert dataset.json()["examples"][0]["quality_band"] == "medium"
+    assert start.status_code == 201
+    assert start.json()["run"]["kind"] == "grading"
