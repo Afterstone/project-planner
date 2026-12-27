@@ -10,7 +10,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, select
 from sqlalchemy.exc import IntegrityError
 
-from project_planner.training import TrainingDatabase, upgrade_database
+from project_planner.training import Provenance, TrainingDatabase, upgrade_database
 from project_planner.training.db import ProjectBoardItemRow, RubricDimensionRow, RubricVersionRow, alembic_config
 
 
@@ -68,14 +68,14 @@ def test_project_board_items_schema_supports_real_and_synthetic_provenance(tmp_p
                     item_type="issue",
                     title="Real item",
                     description="From GitHub.",
-                    provenance="real",
+                    provenance=Provenance.REAL,
                     provenance_metadata={"repository": "Afterstone/project-planner"},
                 ),
                 ProjectBoardItemRow(
                     item_type="user_story",
                     title="Synthetic item",
                     description="Generated.",
-                    provenance="synthetic",
+                    provenance=Provenance.SYNTHETIC,
                     provenance_metadata={"generator_model": "strong-model"},
                     rubric_version_id=rubric_version.id,
                 ),
@@ -84,7 +84,8 @@ def test_project_board_items_schema_supports_real_and_synthetic_provenance(tmp_p
         session.commit()
 
         items = session.scalars(select(ProjectBoardItemRow).order_by(ProjectBoardItemRow.provenance)).all()
-        assert [item.provenance for item in items] == ["real", "synthetic"]
+        assert [item.provenance for item in items] == [Provenance.REAL, Provenance.SYNTHETIC]
+        assert [item.provenance.value for item in items] == ["real", "synthetic"]
         assert items[1].provenance_metadata == {"generator_model": "strong-model"}
         assert items[1].rubric_version_id == rubric_version.id
 
