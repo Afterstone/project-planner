@@ -4,7 +4,7 @@ DSPy-backed LLM suite for judging the quality of GitHub Projects (v2) backlog it
 
 ## Setup
 
-Requirements: Python 3.13+, [uv](https://docs.astral.sh/uv/), and [mise](https://mise.jdx.dev/).
+Requirements: Python 3.14+, [uv](https://docs.astral.sh/uv/), and [mise](https://mise.jdx.dev/).
 
 ```bash
 uv sync

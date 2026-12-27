@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Iterator, Sequence
-from typing import TypeVar
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -47,7 +46,6 @@ __all__ = [
     "sse_response",
 ]
 
-_T = TypeVar("_T")
 _LOGGER = logging.getLogger(__name__)
 _SAME_ORIGIN_FETCH_SITES = frozenset({"same-origin", "none"})
 DEFAULT_CROSS_ORIGIN_MESSAGE = "Review actions must be started from the project-planner page."
@@ -77,13 +75,13 @@ def cross_origin_guard(message: str = DEFAULT_CROSS_ORIGIN_MESSAGE) -> Callable[
     return guard
 
 
-def call_backend(
-    operation: Callable[[], _T],
+def call_backend[T](
+    operation: Callable[[], T],
     *,
     error_mapping: Sequence[ErrorRule] = DASHBOARD_ERROR_RULES,
     logger: logging.Logger | None = None,
     fallback_code: str = "review_failed",
-) -> _T:
+) -> T:
     """Run a backend call and translate failures into readable HTTP error payloads.
 
     ``error_mapping`` and ``fallback_code`` are the extension seams for another route namespace:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypedDict, TypeVar, get_args
+from typing import TypedDict, get_args
 
 import dspy
 from pydantic import SecretStr
@@ -239,17 +239,14 @@ def build_lm(settings: Settings | None = None) -> dspy.LM:
     )
 
 
-_T = TypeVar("_T")
-
-
-def _parse_role_option(
-    parser: Callable[[object], _T | None],
+def _parse_role_option[T](
+    parser: Callable[[object], T | None],
     value: object,
     *,
     label: str,
     env_var: str,
-    default: _T,
-) -> _T:
+    default: T,
+) -> T:
     try:
         parsed = parser(value)
     except RoleValueError as exc:
