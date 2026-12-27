@@ -20,6 +20,10 @@ const state = {
   currentGradingRunId: null,
   gradingRunStream: null,
   datasetExamples: [],
+  selectionRuns: [],
+  selectionRunExamples: {},
+  experiments: [],
+  experimentExamples: {},
   profileSignature: null,
 };
 
@@ -1061,6 +1065,248 @@ function datasetDimensionRow(dimension, targetProfile) {
   return row;
 }
 
+function experimentSplitSignature(experiment) {
+  return experiment.split_signature || "";
+}
+
+function experimentLabel(experiment) {
+  return experiment.name ? `${experiment.name} (#${experiment.id})` : `Experiment #${experiment.id}`;
+}
+
+function itemSplitMemberships(itemId) {
+  const memberships = [];
+  for (const experiment of state.experiments || []) {
+    if ((experiment.train_item_ids || []).includes(itemId)) {
+      memberships.push({ experiment, split: "train" });
+    } else if ((experiment.validation_item_ids || []).includes(itemId)) {
+      memberships.push({ experiment, split: "validation" });
+    } else if ((experiment.test_item_ids || []).includes(itemId)) {
+      memberships.push({ experiment, split: "test" });
+    }
+  }
+  return memberships;
+}
+
+function renderSelectionRuns() {
+  if (!els.selectionRunsList) return;
+  els.selectionRunsList.replaceChildren();
+  const runs = state.selectionRuns || [];
+  if (runs.length === 0) {
+    els.selectionRunsList.append(mutedMessage("No selection runs yet."));
+    return;
+  }
+  for (const run of [...runs].reverse()) {
+    const card = document.createElement("article");
+    card.className = "synthetic-item";
+    const head = document.createElement("div");
+    head.className = "dimension-head";
+    const title = document.createElement("h3");
+    title.textContent = `Selection run #${run.id} · ${run.strategy}`;
+    head.append(title, createBadge(`${run.selected_item_ids.length} selected`));
+    const summary = document.createElement("p");
+    summary.className = "muted synthetic-meta";
+    summary.textContent = `Considered ${run.considered_item_ids.length} examples · seed ${run.seed} · ${formatDate(run.created_at)}`;
+    const criteria = document.createElement("pre");
+    criteria.className = "synthetic-description";
+    criteria.textContent = JSON.stringify(run.criteria || {}, null, 2);
+    const ids = document.createElement("p");
+    ids.className = "muted synthetic-meta";
+    ids.textContent = `Selected item IDs: ${run.selected_item_ids.length ? run.selected_item_ids.join(", ") : "none"}`;
+    const examples = state.selectionRunExamples[run.id] || [];
+    const selected = document.createElement("p");
+    selected.className = "muted synthetic-meta";
+    selected.textContent = `Selected Training Examples: ${
+      examples.length ? examples.map((example) => `${example.item.title} (#${example.item.id})`).join(", ") : "none"
+    }`;
+    card.append(head, summary, criteria, ids, selected);
+    els.selectionRunsList.append(card);
+  }
+}
+
+function comparabilityText(experiment, experiments) {
+  const others = experiments.filter((candidate) => candidate.id !== experiment.id);
+  if (others.length === 0) return "No other Experiment to compare splits with yet.";
+  const signature = experimentSplitSignature(experiment);
+  const same = others.filter((candidate) => experimentSplitSignature(candidate) === signature);
+  const different = others.filter((candidate) => experimentSplitSignature(candidate) !== signature);
+  if (different.length === 0) {
+    return `Comparable split with ${same.map(experimentLabel).join(", ")}.`;
+  }
+  if (same.length === 0) {
+    return `Different split from ${different.map(experimentLabel).join(", ")} — metrics are not directly comparable.`;
+  }
+  return `Comparable split with ${same.map(experimentLabel).join(", ")}; different split from ${different.map(experimentLabel).join(", ")} — not directly comparable.`;
+}
+
+function renderExperiments() {
+  if (!els.experimentsList) return;
+  els.experimentsList.replaceChildren();
+  const experiments = state.experiments || [];
+  const signatures = new Set(experiments.map(experimentSplitSignature));
+  if (els.experimentsComparability) {
+    els.experimentsComparability.textContent =
+      experiments.length < 2
+        ? "Split comparability appears once two Experiments exist."
+        : signatures.size === 1
+          ? "All Experiments share the same resolved split membership and are directly comparable."
+          : "Some Experiments use different splits; metrics are only directly comparable between Experiments with matching split membership.";
+  }
+  if (experiments.length === 0) {
+    els.experimentsList.append(mutedMessage("No Experiments yet."));
+    return;
+  }
+  for (const experiment of [...experiments].reverse()) {
+    const card = document.createElement("article");
+    card.className = "synthetic-item experiment-card";
+    const head = document.createElement("div");
+    head.className = "dimension-head";
+    const title = document.createElement("h3");
+    title.textContent = experimentLabel(experiment);
+    head.append(title, createBadge(`seed ${experiment.seed}`));
+    const summary = document.createElement("p");
+    summary.className = "muted synthetic-meta";
+    const splitCriteria = experiment.split_criteria || {};
+    summary.textContent = `Train ${experiment.train_item_ids.length} · Validation ${experiment.validation_item_ids.length} · Test ${experiment.test_item_ids.length} · Ratios ${splitCriteria.train_ratio ?? "—"}/${splitCriteria.validation_ratio ?? "—"}/${splitCriteria.test_ratio ?? "—"} · Selection run #${experiment.selection_run_id ?? "—"} · ${formatDate(experiment.created_at)}`;
+    const comparability = document.createElement("p");
+    comparability.className = "muted synthetic-meta";
+    comparability.textContent = comparabilityText(experiment, experiments);
+    const splitIds = document.createElement("p");
+    splitIds.className = "muted synthetic-meta";
+    splitIds.textContent = `Train IDs: ${experiment.train_item_ids.join(", ") || "none"} · Validation IDs: ${experiment.validation_item_ids.join(", ") || "none"} · Test IDs: ${experiment.test_item_ids.join(", ") || "none"}`;
+    const examples = state.experimentExamples[experiment.id] || [];
+    const selected = document.createElement("p");
+    selected.className = "muted synthetic-meta";
+    selected.textContent = `Selected Training Examples: ${
+      examples.length
+        ? examples.map((example) => `${example.item.title} (#${example.item.id}, ${example.split || "unassigned"})`).join(", ")
+        : "none"
+    }`;
+    const criteria = document.createElement("pre");
+    criteria.className = "synthetic-description";
+    criteria.textContent = JSON.stringify(
+      { selection: experiment.selection_criteria, split: experiment.split_criteria, optimizer: experiment.optimizer_settings },
+      null,
+      2,
+    );
+    card.append(head, summary, comparability, splitIds, selected, criteria);
+    els.experimentsList.append(card);
+  }
+}
+
+async function loadExperiments() {
+  const [experimentData, selectionData] = await Promise.all([
+    requestJson("api/experiments"),
+    requestJson("api/selection-runs"),
+  ]);
+  state.experiments = experimentData.experiments || [];
+  state.selectionRuns = selectionData.selection_runs || [];
+  const [selectionExamplePairs, experimentExamplePairs] = await Promise.all([
+    Promise.all(
+      state.selectionRuns.map(async (run) => [run.id, (await requestJson(`api/selection-runs/${run.id}/examples`)).examples || []]),
+    ),
+    Promise.all(
+      state.experiments.map(async (experiment) => [experiment.id, (await requestJson(`api/experiments/${experiment.id}/examples`)).examples || []]),
+    ),
+  ]);
+  state.selectionRunExamples = Object.fromEntries(selectionExamplePairs);
+  state.experimentExamples = Object.fromEntries(experimentExamplePairs);
+  renderExperiments();
+  renderSelectionRuns();
+  renderDataset();
+}
+
+function optionalPositiveInteger(input) {
+  if (!input || input.value.trim() === "") return null;
+  const value = Number(input.value);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new ApiError(`Value for ${input.name || "field"} must be a positive whole number.`);
+  }
+  return value;
+}
+
+function commaList(input) {
+  if (!input || !input.value.trim()) return null;
+  const values = input.value
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  return values.length ? values : null;
+}
+
+function selectionPayloadFromForm() {
+  const tolerance = Number(els.selectionTolerance.value);
+  if (!Number.isFinite(tolerance) || tolerance < 0) {
+    throw new ApiError("Disagreement tolerance must be a finite number of 0 or greater.");
+  }
+  return {
+    strategy: els.selectionStrategy.value || null,
+    tolerance,
+    seed: Number(els.selectionSeed.value || 0),
+    item_types: commaList(els.selectionItemTypes),
+    quality_bands: commaList(els.selectionQualityBands),
+    balance: els.selectionBalance.checked,
+    exclude_format_failures: els.selectionExcludeFormatFailures.checked,
+    max_per_cell: optionalPositiveInteger(els.selectionMaxPerCell),
+    max_per_item_type: optionalPositiveInteger(els.selectionMaxPerItemType),
+    max_per_quality_band: optionalPositiveInteger(els.selectionMaxPerBand),
+    max_total: optionalPositiveInteger(els.selectionMaxTotal),
+  };
+}
+
+async function runSelection() {
+  clearError();
+  setBusy(true);
+  try {
+    await requestJson("api/selection-runs", {
+      method: "POST",
+      body: JSON.stringify(selectionPayloadFromForm()),
+    });
+    await loadExperiments();
+  } catch (error) {
+    showError(error);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function createExperiment(event) {
+  event.preventDefault();
+  clearError();
+  setBusy(true);
+  try {
+    let optimizerSettings = {};
+    const rawOptimizer = els.experimentOptimizerSettings.value.trim();
+    if (rawOptimizer) {
+      try {
+        optimizerSettings = JSON.parse(rawOptimizer);
+      } catch {
+        throw new ApiError("Optimizer settings must be valid JSON.");
+      }
+    }
+    const stratifyBy = [];
+    if (els.splitStratifyItemType.checked) stratifyBy.push("item_type");
+    if (els.splitStratifyQualityBand.checked) stratifyBy.push("quality_band");
+    const payload = {
+      name: els.experimentName.value.trim() || null,
+      selection: selectionPayloadFromForm(),
+      split: {
+        train_ratio: Number(els.splitTrainRatio.value),
+        validation_ratio: Number(els.splitValidationRatio.value),
+        test_ratio: Number(els.splitTestRatio.value),
+        stratify_by: stratifyBy,
+      },
+      seed: Number(els.experimentSeed.value || 0),
+      optimizer_settings: optimizerSettings,
+    };
+    await requestJson("api/experiments", { method: "POST", body: JSON.stringify(payload) });
+    await loadExperiments();
+  } catch (error) {
+    showError(error);
+  } finally {
+    setBusy(false);
+  }
+}
+
 function renderDataset() {
   if (!els.datasetExamples) return;
   els.datasetExamples.replaceChildren();
@@ -1106,6 +1352,14 @@ function renderDataset() {
         ? createBadge("Format Adherence: not applicable")
         : createBadge(`Format Adherence: ${grading.format_adherence ? "Pass" : "Fail"}`, grading.format_adherence ? "active" : "fail");
     badges.append(formatBadge);
+    for (const membership of itemSplitMemberships(item.id)) {
+      badges.append(
+        createBadge(
+          `${experimentLabel(membership.experiment)} · ${membership.split} split`,
+          membership.split === "train" ? "active" : "",
+        ),
+      );
+    }
 
     const comparison = document.createElement("p");
     comparison.className = "muted synthetic-meta";
@@ -1164,6 +1418,7 @@ function switchView(viewName) {
   }
   if (normalized === "dataset") {
     renderDatasetRubricOptions();
+    loadExperiments().catch(showError);
     loadDataset().catch(showError);
   }
   for (const tab of document.querySelectorAll("[data-view]")) {
@@ -1291,6 +1546,31 @@ function init() {
   els.datasetFilterDisagreement = document.getElementById("dataset-filter-disagreement");
   els.datasetExamples = document.getElementById("dataset-examples");
   els.datasetCountBadge = document.getElementById("dataset-count-badge");
+  els.experimentForm = document.getElementById("experiment-form");
+  els.selectionStrategy = document.getElementById("selection-strategy");
+  els.selectionTolerance = document.getElementById("selection-tolerance");
+  els.selectionSeed = document.getElementById("selection-seed");
+  els.selectionItemTypes = document.getElementById("selection-item-types");
+  els.selectionQualityBands = document.getElementById("selection-quality-bands");
+  els.selectionBalance = document.getElementById("selection-balance");
+  els.selectionExcludeFormatFailures = document.getElementById("selection-exclude-format-failures");
+  els.selectionMaxPerCell = document.getElementById("selection-max-per-cell");
+  els.selectionMaxPerItemType = document.getElementById("selection-max-per-item-type");
+  els.selectionMaxPerBand = document.getElementById("selection-max-per-band");
+  els.selectionMaxTotal = document.getElementById("selection-max-total");
+  els.experimentSeed = document.getElementById("experiment-seed");
+  els.splitTrainRatio = document.getElementById("split-train-ratio");
+  els.splitValidationRatio = document.getElementById("split-validation-ratio");
+  els.splitTestRatio = document.getElementById("split-test-ratio");
+  els.splitStratifyItemType = document.getElementById("split-stratify-item-type");
+  els.splitStratifyQualityBand = document.getElementById("split-stratify-quality-band");
+  els.experimentName = document.getElementById("experiment-name");
+  els.experimentOptimizerSettings = document.getElementById("experiment-optimizer-settings");
+  els.runSelectionButton = document.getElementById("run-selection-button");
+  els.createExperimentButton = document.getElementById("create-experiment-button");
+  els.selectionRunsList = document.getElementById("selection-runs-list");
+  els.experimentsList = document.getElementById("experiments-list");
+  els.experimentsComparability = document.getElementById("experiments-comparability");
 
   initItemTypeMix();
   document.getElementById("derive-button").addEventListener("click", deriveRubric);
@@ -1311,6 +1591,8 @@ function init() {
   els.samplingForm.addEventListener("submit", submitSampling);
   els.startGradingButton.addEventListener("click", startGradingRun);
   els.datasetFilters.addEventListener("submit", submitDatasetFilters);
+  els.experimentForm.addEventListener("submit", createExperiment);
+  els.runSelectionButton.addEventListener("click", runSelection);
   for (const select of [
     els.datasetFilterItemType,
     els.datasetFilterRubricVersion,
@@ -1325,6 +1607,7 @@ function init() {
   loadGeneration().catch(showError);
   loadGrading().catch(showError);
   loadDataset().catch(showError);
+  loadExperiments().catch(showError);
 }
 
 document.addEventListener("DOMContentLoaded", init);

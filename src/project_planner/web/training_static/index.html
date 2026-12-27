@@ -218,6 +218,123 @@
           </form>
         </section>
 
+        <section class="panel" aria-labelledby="experiment-config-heading">
+          <div class="section-head">
+            <div>
+              <h2 id="experiment-config-heading">Selection &amp; Experiments</h2>
+              <p class="muted">Run a pluggable Selection Strategy over the shared Dataset, then create an Experiment that dynamically selects and resolves a stratified train/validation/test split with a deterministic seed. Resolved split membership and criteria are stored immutably on each Experiment.</p>
+            </div>
+          </div>
+          <form id="experiment-form" class="dataset-filters">
+            <label>
+              Selection Strategy
+              <select id="selection-strategy" name="strategy">
+                <option value="">Default (service)</option>
+                <option value="stratified">Stratified</option>
+                <option value="random_capped">Random capped</option>
+              </select>
+            </label>
+            <label>
+              Disagreement tolerance
+              <input id="selection-tolerance" name="tolerance" type="number" min="0" step="0.1" value="1" />
+            </label>
+            <label>
+              Selection seed
+              <input id="selection-seed" name="selection_seed" type="number" step="1" value="0" />
+            </label>
+            <label>
+              Item Types (comma separated)
+              <input id="selection-item-types" name="item_types" type="text" placeholder="e.g. user_story, bug" />
+            </label>
+            <label>
+              Quality bands (comma separated)
+              <input id="selection-quality-bands" name="quality_bands" type="text" placeholder="e.g. low, medium, high" />
+            </label>
+            <label>
+              <input id="selection-balance" name="balance" type="checkbox" checked />
+              Balance across cells
+            </label>
+            <label>
+              <input id="selection-exclude-format-failures" name="exclude_format_failures" type="checkbox" checked />
+              Exclude Format Adherence failures
+            </label>
+            <label>
+              Max per Item Type × band cell
+              <input id="selection-max-per-cell" name="max_per_cell" type="number" min="1" step="1" value="10" />
+            </label>
+            <label>
+              Max per Item Type
+              <input id="selection-max-per-item-type" name="max_per_item_type" type="number" min="1" step="1" />
+            </label>
+            <label>
+              Max per quality band
+              <input id="selection-max-per-band" name="max_per_quality_band" type="number" min="1" step="1" />
+            </label>
+            <label>
+              Max total selected
+              <input id="selection-max-total" name="max_total" type="number" min="1" step="1" />
+            </label>
+            <label>
+              Experiment seed
+              <input id="experiment-seed" name="seed" type="number" step="1" value="0" />
+            </label>
+            <label>
+              Train ratio
+              <input id="split-train-ratio" name="train_ratio" type="number" min="0" max="1" step="0.01" value="0.7" />
+            </label>
+            <label>
+              Validation ratio
+              <input id="split-validation-ratio" name="validation_ratio" type="number" min="0" max="1" step="0.01" value="0.15" />
+            </label>
+            <label>
+              Test ratio
+              <input id="split-test-ratio" name="test_ratio" type="number" min="0" max="1" step="0.01" value="0.15" />
+            </label>
+            <label>
+              <input id="split-stratify-item-type" name="stratify_item_type" type="checkbox" checked />
+              Stratify by Item Type
+            </label>
+            <label>
+              <input id="split-stratify-quality-band" name="stratify_quality_band" type="checkbox" checked />
+              Stratify by quality band
+            </label>
+            <label>
+              Experiment name
+              <input id="experiment-name" name="name" type="text" placeholder="Optional name" />
+            </label>
+            <label>
+              Optimizer settings (JSON)
+              <input id="experiment-optimizer-settings" name="optimizer_settings" type="text" value='{"optimizer":"gepa"}' />
+            </label>
+            <div class="actions dataset-filter-actions">
+              <button id="run-selection-button" type="button">Run selection</button>
+              <button id="create-experiment-button" class="primary" type="submit">Create Experiment</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel" aria-labelledby="selection-runs-heading">
+          <div class="section-head">
+            <h2 id="selection-runs-heading">Selection runs</h2>
+          </div>
+          <div id="selection-runs-list" class="versions-list">
+            <p class="muted">No selection runs yet.</p>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="experiments-heading">
+          <div class="section-head">
+            <div>
+              <h2 id="experiments-heading">Experiments</h2>
+              <p class="muted">Split membership is dynamic per Experiment. Matching splits are comparable; Experiments using different splits are marked as not directly comparable.</p>
+            </div>
+          </div>
+          <div id="experiments-comparability" class="muted"></div>
+          <div id="experiments-list" class="versions-list">
+            <p class="muted">No Experiments yet.</p>
+          </div>
+        </section>
+
         <section class="panel" aria-labelledby="dataset-examples-heading">
           <div class="section-head">
             <div>

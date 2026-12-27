@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Protocol
 
+from project_planner.training.allocation import allocate_largest_remainder
 from project_planner.training.errors import GenerationValidationError, TriageValidationError
 from project_planner.training.models import (
     QualityProfile,
@@ -132,14 +133,8 @@ class SamplingStrategy(Protocol):
 
 
 def _allocate_counts(weights: Mapping[str, int], total: int) -> tuple[tuple[str, int], ...]:
-    total_weight = sum(weights.values())
-    raw = [(item_type, weight * total / total_weight) for item_type, weight in weights.items()]
-    allocations = {item_type: int(value) for item_type, value in raw}
-    remaining = total - sum(allocations.values())
-    ranked = sorted(range(len(raw)), key=lambda index: (-(raw[index][1] - int(raw[index][1])), index))
-    for index in ranked[:remaining]:
-        allocations[raw[index][0]] += 1
-    return tuple((item_type, allocations[item_type]) for item_type in weights)
+    counts = allocate_largest_remainder(total, [float(weight) for weight in weights.values()])
+    return tuple((item_type, count) for item_type, count in zip(weights, counts, strict=True))
 
 
 def _allocate_profile_cells(

@@ -18,12 +18,14 @@ from project_planner.training.models import GENERATION_RUN_KIND, Provenance, Run
 
 __all__ = [
     "MIGRATIONS_DIR",
+    "ExperimentRow",
     "GradingDimensionResultRow",
     "GradingResultRow",
     "ProjectBoardItemRow",
     "RubricDimensionRow",
     "RubricVersionRow",
     "RunRow",
+    "SelectionRunRow",
     "TrainingDatabase",
     "TriageDimensionResultRow",
     "TriageResultRow",
@@ -220,6 +222,40 @@ class GradingDimensionResultRow(SQLModel, table=True):
     score: int
     feedback: str
     grading_result: Mapped[GradingResultRow | None] = Relationship(sa_relationship=relationship("GradingResultRow", back_populates="dimensions"))
+
+
+class SelectionRunRow(SQLModel, table=True):
+    """Persisted **Selection Strategy** run with considered and chosen item IDs."""
+
+    __tablename__ = "selection_runs"
+
+    id: int | None = Field(default=None, primary_key=True)
+    strategy: str
+    criteria: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    seed: int = 0
+    considered_item_ids: list[int] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    selected_item_ids: list[int] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
+
+
+class ExperimentRow(SQLModel, table=True):
+    """Immutable **Experiment** row with resolved split membership and configuration."""
+
+    __tablename__ = "experiments"
+
+    id: int | None = Field(default=None, primary_key=True)
+    name: str | None = Field(default=None, nullable=True)
+    selection_run_id: int | None = Field(default=None, foreign_key="selection_runs.id", index=True)
+    selection_criteria: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    split_criteria: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    seed: int = 0
+    optimizer_settings: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    train_item_ids: list[int] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    validation_item_ids: list[int] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    test_item_ids: list[int] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    metrics: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    triager_artifact: str | None = Field(default=None, nullable=True)
+    created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
 
 
 def _enable_sqlite_foreign_keys(dbapi_connection: _DbapiConnection, _connection_record: object) -> None:

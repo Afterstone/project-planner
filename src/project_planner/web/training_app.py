@@ -17,6 +17,8 @@ from fastapi.staticfiles import StaticFiles
 
 from project_planner.config import Settings, get_settings
 from project_planner.training import (
+    ExperimentNotFoundError,
+    ExperimentValidationError,
     GenerationValidationError,
     GradingValidationError,
     NoActiveRubricVersionError,
@@ -27,6 +29,8 @@ from project_planner.training import (
     Run,
     RunNotFoundError,
     RunStatus,
+    SelectionRunNotFoundError,
+    SelectionValidationError,
     TrainingAssembly,
     TrainingService,
     TriageResultNotFoundError,
@@ -46,12 +50,16 @@ from project_planner.web.conventions import (
 from project_planner.web.serialization import error_body, error_payload
 from project_planner.web.training_serialization import (
     CreateRubricVersionRequest,
+    ExperimentRequest,
     SamplingConfigRequest,
+    SelectionConfigRequest,
     TriageItemRequest,
+    serialize_experiment,
     serialize_grading_result,
     serialize_project_board_item,
     serialize_rubric_version,
     serialize_run,
+    serialize_selection_run,
     serialize_training_example,
     serialize_triage_result,
 )
@@ -120,6 +128,30 @@ TRAINING_ERROR_RULES: tuple[ErrorRule, ...] = (
         HTTP_BAD_REQUEST,
         "invalid_grading",
         "Select a valid Item Type, Rubric Version, quality band, and target-grade disagreement filter.",
+    ),
+    ErrorRule(
+        (SelectionRunNotFoundError,),
+        HTTP_NOT_FOUND,
+        "selection_run_not_found",
+        "Refresh the selection runs and try again.",
+    ),
+    ErrorRule(
+        (ExperimentNotFoundError,),
+        HTTP_NOT_FOUND,
+        "experiment_not_found",
+        "Refresh the Experiments and try again.",
+    ),
+    ErrorRule(
+        (SelectionValidationError,),
+        HTTP_BAD_REQUEST,
+        "invalid_selection",
+        "Provide a non-negative tolerance, positive caps, a whole-number seed, valid Item Types and quality bands, and a known Selection Strategy.",
+    ),
+    ErrorRule(
+        (ExperimentValidationError,),
+        HTTP_BAD_REQUEST,
+        "invalid_experiment",
+        "Provide valid selection criteria, split ratios summing to 1, a seed, and optimizer settings.",
     ),
     *COMMON_ERROR_RULES,
 )
@@ -405,6 +437,100 @@ def _register_dataset_routes(app: FastAPI, factory: ServiceFactory) -> None:
         return _call_training_backend(load, error_mapping=GRADING_ERROR_RULES)
 
 
+def _register_selection_routes(app: FastAPI, factory: ServiceFactory) -> None:
+    @app.get("/api/selection-runs", summary="List selection runs")
+    def read_selection_runs() -> dict[str, object]:
+        """Return persisted **Selection Strategy** runs."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            runs = service.list_selection_runs()
+            return {"selection_runs": [serialize_selection_run(run) for run in runs]}
+
+        return _call_training_backend(load)
+
+    @app.post("/api/selection-runs", status_code=201, dependencies=[Depends(_reject_cross_origin)], summary="Run selection")
+    def run_selection(payload: SelectionConfigRequest) -> dict[str, object]:
+        """Run the **Selection Strategy** over the shared **Dataset** and persist it."""
+
+        def run() -> dict[str, object]:
+            service = factory()
+            return {"selection_run": serialize_selection_run(service.run_selection(payload.to_config()))}
+
+        return _call_training_backend(run)
+
+    @app.get("/api/selection-runs/{selection_run_id}", summary="Get selection run")
+    def read_selection_run(selection_run_id: int) -> dict[str, object]:
+        """Return one persisted selection run."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            return {"selection_run": serialize_selection_run(service.get_selection_run(selection_run_id))}
+
+        return _call_training_backend(load)
+
+    @app.get("/api/selection-runs/{selection_run_id}/examples", summary="Get selection run Training Examples")
+    def read_selection_run_examples(selection_run_id: int) -> dict[str, object]:
+        """Return the selected **Training Examples** for one persisted selection run."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            examples = service.list_selection_run_examples(selection_run_id)
+            return {"examples": [serialize_training_example(example) for example in examples]}
+
+        return _call_training_backend(load)
+
+
+def _register_experiment_routes(app: FastAPI, factory: ServiceFactory) -> None:
+    @app.get("/api/experiments", summary="List Experiments")
+    def read_experiments() -> dict[str, object]:
+        """Return persisted **Experiments** with resolved split membership."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            experiments = service.list_experiments()
+            return {"experiments": [serialize_experiment(experiment) for experiment in experiments]}
+
+        return _call_training_backend(load)
+
+    @app.post("/api/experiments", status_code=201, dependencies=[Depends(_reject_cross_origin)], summary="Create Experiment")
+    def create_experiment(payload: ExperimentRequest) -> dict[str, object]:
+        """Select from the **Dataset**, resolve a split, and persist an immutable **Experiment**."""
+
+        def run() -> dict[str, object]:
+            service = factory()
+            return {"experiment": serialize_experiment(service.create_experiment(payload.to_config()))}
+
+        return _call_training_backend(run)
+
+    @app.get("/api/experiments/{experiment_id}", summary="Get Experiment")
+    def read_experiment(experiment_id: int) -> dict[str, object]:
+        """Return one persisted **Experiment**."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            return {"experiment": serialize_experiment(service.get_experiment(experiment_id))}
+
+        return _call_training_backend(load)
+
+    @app.get("/api/experiments/{experiment_id}/examples", summary="Get Experiment Training Examples")
+    def read_experiment_examples(experiment_id: int) -> dict[str, object]:
+        """Return the selected **Training Examples** resolved into one **Experiment**."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            experiment = service.get_experiment(experiment_id)
+            examples = service.list_experiment_examples(experiment_id)
+            split_by_id = {
+                **{item_id: "train" for item_id in experiment.train_item_ids},
+                **{item_id: "validation" for item_id in experiment.validation_item_ids},
+                **{item_id: "test" for item_id in experiment.test_item_ids},
+            }
+            return {"examples": [serialize_training_example(example, split=split_by_id.get(example.item_id)) for example in examples]}
+
+        return _call_training_backend(load)
+
+
 def create_training_app(settings: Settings | None = None, *, service_factory: ServiceFactory | None = None) -> FastAPI:
     """Build the training vertical's FastAPI sub-app.
 
@@ -433,5 +559,7 @@ def create_training_app(settings: Settings | None = None, *, service_factory: Se
     _register_generation_routes(app, factory)
     _register_grading_routes(app, factory)
     _register_dataset_routes(app, factory)
+    _register_selection_routes(app, factory)
+    _register_experiment_routes(app, factory)
     app.mount("/static", StaticFiles(directory=TRAINING_STATIC_DIR), name="static")
     return app

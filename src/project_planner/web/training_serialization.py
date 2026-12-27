@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from collections.abc import Mapping
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from project_planner.training import (
+    DEFAULT_MAX_PER_CELL,
+    DEFAULT_SELECTION_SEED,
+    DEFAULT_SPLIT_SEED,
+    DEFAULT_STRATIFY_BY,
+    DEFAULT_TARGET_GRADE_TOLERANCE,
+    DEFAULT_TEST_RATIO,
+    DEFAULT_TRAIN_RATIO,
+    DEFAULT_VALIDATION_RATIO,
+    Experiment,
+    ExperimentConfig,
     GradingDimensionResult,
     GradingResult,
     ProjectBoardItem,
@@ -13,6 +26,9 @@ from project_planner.training import (
     RubricVersion,
     Run,
     SamplingConfig,
+    SelectionConfig,
+    SelectionRun,
+    SplitConfig,
     TrainingExample,
     TriageDimensionResult,
     TriageItem,
@@ -21,20 +37,34 @@ from project_planner.training import (
 
 __all__ = [
     "CreateRubricVersionRequest",
+    "ExperimentRequest",
     "QualityProfileRequest",
     "RubricDimensionPayload",
     "SamplingConfigRequest",
+    "SelectionConfigRequest",
+    "SplitConfigRequest",
     "TriageItemRequest",
+    "serialize_experiment",
     "serialize_grading_dimension_result",
     "serialize_grading_result",
     "serialize_project_board_item",
     "serialize_quality_profile",
     "serialize_rubric_version",
     "serialize_run",
+    "serialize_selection_run",
     "serialize_training_example",
     "serialize_triage_dimension_result",
     "serialize_triage_result",
 ]
+
+
+def _jsonable(value: object) -> object:
+    """Convert immutable mapping/tuple structures into JSON-serializable containers."""
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, list | tuple | set | frozenset):
+        return [_jsonable(item) for item in value]
+    return value
 
 
 def serialize_rubric_version(version: RubricVersion) -> dict[str, object]:
@@ -145,9 +175,9 @@ def serialize_grading_result(result: GradingResult) -> dict[str, object]:
     }
 
 
-def serialize_training_example(example: TrainingExample) -> dict[str, object]:
+def serialize_training_example(example: TrainingExample, *, split: str | None = None) -> dict[str, object]:
     """Serialize a graded **Training Example** in the shared **Dataset**."""
-    return {
+    payload: dict[str, object] = {
         "item": serialize_project_board_item(example.item),
         "grading": serialize_grading_result(example.grading),
         "aggregate_target": example.aggregate_target,
@@ -156,6 +186,9 @@ def serialize_training_example(example: TrainingExample) -> dict[str, object]:
         "target_grade_delta": example.target_grade_delta,
         "target_grade_disagreement": example.has_target_grade_disagreement(),
     }
+    if split is not None:
+        payload["split"] = split
+    return payload
 
 
 def serialize_run(run: Run) -> dict[str, object]:
@@ -198,3 +231,115 @@ class SamplingConfigRequest(BaseModel):
             topics=tuple(self.topics),
             quality_profiles=tuple(profile.to_profile() for profile in self.quality_profiles),
         )
+
+
+class SelectionConfigRequest(BaseModel):
+    """Payload for configuring a **Selection Strategy** run."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tolerance: float = DEFAULT_TARGET_GRADE_TOLERANCE
+    max_per_cell: int | None = DEFAULT_MAX_PER_CELL
+    max_per_item_type: int | None = None
+    max_per_quality_band: int | None = None
+    max_total: int | None = None
+    seed: int = DEFAULT_SELECTION_SEED
+    balance: bool = True
+    exclude_format_failures: bool = True
+    item_types: list[str] | None = None
+    quality_bands: list[str] | None = None
+    strategy: str | None = None
+
+    def to_config(self) -> SelectionConfig:
+        return SelectionConfig(
+            tolerance=self.tolerance,
+            max_per_cell=self.max_per_cell,
+            max_per_item_type=self.max_per_item_type,
+            max_per_quality_band=self.max_per_quality_band,
+            max_total=self.max_total,
+            seed=self.seed,
+            balance=self.balance,
+            exclude_format_failures=self.exclude_format_failures,
+            item_types=self.item_types,
+            quality_bands=self.quality_bands,
+            strategy=self.strategy,
+        )
+
+
+class SplitConfigRequest(BaseModel):
+    """Payload for configuring an **Experiment** split."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    train_ratio: float = DEFAULT_TRAIN_RATIO
+    validation_ratio: float = DEFAULT_VALIDATION_RATIO
+    test_ratio: float = DEFAULT_TEST_RATIO
+    stratify_by: list[str] = Field(default_factory=lambda: [criterion.value for criterion in DEFAULT_STRATIFY_BY])
+
+    def to_config(self) -> SplitConfig:
+        return SplitConfig(
+            train_ratio=self.train_ratio,
+            validation_ratio=self.validation_ratio,
+            test_ratio=self.test_ratio,
+            stratify_by=self.stratify_by,
+        )
+
+
+class ExperimentRequest(BaseModel):
+    """Payload for creating an **Experiment**."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    selection: SelectionConfigRequest | None = None
+    split: SplitConfigRequest | None = None
+    seed: int = DEFAULT_SPLIT_SEED
+    optimizer_settings: dict[str, Any] = Field(default_factory=dict)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    triager_artifact: str | None = None
+
+    def to_config(self) -> ExperimentConfig:
+        selection = self.selection or SelectionConfigRequest()
+        split = self.split or SplitConfigRequest()
+        return ExperimentConfig(
+            name=self.name,
+            selection=selection.to_config(),
+            split=split.to_config(),
+            seed=self.seed,
+            optimizer_settings=self.optimizer_settings,
+            metrics=self.metrics,
+            triager_artifact=self.triager_artifact,
+        )
+
+
+def serialize_selection_run(selection_run: SelectionRun) -> dict[str, object]:
+    """Serialize a persisted selection run for the training web API."""
+    return {
+        "id": selection_run.id,
+        "strategy": selection_run.strategy,
+        "criteria": _jsonable(selection_run.criteria),
+        "seed": selection_run.seed,
+        "considered_item_ids": list(selection_run.considered_item_ids),
+        "selected_item_ids": list(selection_run.selected_item_ids),
+        "created_at": selection_run.created_at.isoformat(),
+    }
+
+
+def serialize_experiment(experiment: Experiment) -> dict[str, object]:
+    """Serialize an immutable **Experiment** with its resolved split membership."""
+    return {
+        "id": experiment.id,
+        "name": experiment.name,
+        "selection_run_id": experiment.selection_run_id,
+        "selection_criteria": _jsonable(experiment.selection_criteria),
+        "split_criteria": _jsonable(experiment.split_criteria),
+        "seed": experiment.seed,
+        "optimizer_settings": _jsonable(experiment.optimizer_settings),
+        "train_item_ids": list(experiment.train_item_ids),
+        "validation_item_ids": list(experiment.validation_item_ids),
+        "test_item_ids": list(experiment.test_item_ids),
+        "split_signature": experiment.split_signature,
+        "metrics": _jsonable(experiment.metrics),
+        "triager_artifact": experiment.triager_artifact,
+        "created_at": experiment.created_at.isoformat(),
+    }
