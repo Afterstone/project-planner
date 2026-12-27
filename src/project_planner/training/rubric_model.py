@@ -92,13 +92,10 @@ class LLMRubricDeriver:
         self,
         *,
         predictor: object | None = None,
-        lm: dspy.LM | None = None,
         lm_factory: Callable[[], dspy.LM] | None = None,
     ) -> None:
-        if lm is not None and lm_factory is not None:
-            raise ValueError("Pass either lm or lm_factory, not both.")
         self._predictor = predictor
-        self._lm = lm
+        self._lm: dspy.LM | None = None
         self._lm_factory = lm_factory
         self._lock = threading.Lock()
         if predictor is None:
