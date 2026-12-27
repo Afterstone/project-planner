@@ -158,7 +158,7 @@ sandbox branch and fetch them with Git.
 
 All settings are read from environment variables, falling back to `.env` in the project root
 (environment variables win over `.env`). A missing `.env` is ignored, so deployments can set
-environment variables only. A relative `JUDGE_RULES_FILE` is resolved from the working directory.
+environment variables only. A relative `JUDGE_RULES_FILE` or `TRAINING_DATABASE_URL` is resolved from the working directory.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -169,7 +169,7 @@ environment variables only. A relative `JUDGE_RULES_FILE` is resolved from the w
 | `GITHUB_REPO_TOKEN` | — | Fine-grained PAT with repo access and `Issues: Read` |
 | `GITHUB_REPO` | `Afterstone/project-planner` | Repository used for issue/PR data (`owner/name`) |
 | `JUDGE_RULES_FILE` | `judge_rules.yaml` if present | Optional YAML file defining the LLM judge's rules |
-| `TRAINING_DATABASE_URL` | `sqlite:///training.db` in the project root | SQLite database for the synthetic training vertical, managed by Alembic |
+| `TRAINING_DATABASE_URL` | `sqlite:///<project-root>/training.db` | SQLite database for the synthetic training vertical, managed by Alembic |
 | `LLM_PROVIDER` | `openrouter` | `openrouter`, `lmstudio`, or `ollama` |
 | `LLM_TEMPERATURE` | `0.0` | Sampling temperature |
 | `LLM_MAX_TOKENS` | `2048` | Max response tokens (includes reasoning tokens) |
