@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import threading
 from collections.abc import Callable, Mapping
 from typing import Protocol, cast
 
@@ -12,6 +11,7 @@ import dspy
 from project_planner.judge_rules import JudgeRuleSet, render_instructions
 from project_planner.llm_response import LLMResponseError, require_fields
 from project_planner.training.errors import RubricValidationError
+from project_planner.training.lazy import LazyValue
 from project_planner.training.models import RubricDimension, validate_dimensions
 
 __all__ = ["LLMRubricDeriver", "RubricDeriver", "RubricDiscoverySignature"]
@@ -95,21 +95,12 @@ class LLMRubricDeriver:
         lm_factory: Callable[[], dspy.LM] | None = None,
     ) -> None:
         self._predictor = predictor
-        self._lm: dspy.LM | None = None
-        self._lm_factory = lm_factory
-        self._lock = threading.Lock()
+        self._lm = LazyValue(lm_factory) if lm_factory is not None else None
         if predictor is None:
             self._predictor = dspy.Predict(RubricDiscoverySignature)
 
     def _ensure_lm(self) -> dspy.LM | None:
-        if self._lm is not None:
-            return self._lm
-        if self._lm_factory is None:
-            return None
-        with self._lock:
-            if self._lm is None:
-                self._lm = self._lm_factory()
-        return self._lm
+        return None if self._lm is None else self._lm.get()
 
     def derive(self, rules: JudgeRuleSet) -> tuple[RubricDimension, ...]:
         """Derive a new set of quality dimensions aligned with ``rules``."""

@@ -1,7 +1,7 @@
 """Add generation Runs and target metadata for generated items.
 
-Revision ID: 0002_generation_runs
-Revises: 0001_training_skeleton
+Revision ID: 0003_generation_runs
+Revises: 0002_triage_results
 Create Date: 2026-12-27
 """
 
@@ -14,8 +14,8 @@ from alembic import op
 
 from project_planner.training.models import RunStatus
 
-revision: str = "0002_generation_runs"
-down_revision: str | None = "0001_training_skeleton"
+revision: str = "0003_generation_runs"
+down_revision: str | None = "0002_triage_results"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

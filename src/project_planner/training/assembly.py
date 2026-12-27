@@ -10,6 +10,7 @@ from project_planner.llm import build_role_lm
 from project_planner.training.generation_model import LLMItemWriter
 from project_planner.training.rubric_model import LLMRubricDeriver
 from project_planner.training.service import TrainingService
+from project_planner.training.triager import BaselineTriager
 
 __all__ = ["TrainingAssembly"]
 
@@ -42,5 +43,6 @@ class TrainingAssembly:
                         lm_factory=lambda: build_role_lm("strong", settings),
                     ),
                     rules_loader=load_rules,
+                    triager=BaselineTriager(lm_factory=lambda: build_role_lm("triager", settings)),
                 )
             return self._service

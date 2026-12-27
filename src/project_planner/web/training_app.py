@@ -18,12 +18,15 @@ from fastapi.staticfiles import StaticFiles
 from project_planner.config import Settings, get_settings
 from project_planner.training import (
     GenerationValidationError,
+    NoActiveRubricVersionError,
     RubricValidationError,
     RubricVersionNotFoundError,
     RunNotFoundError,
     RunStatus,
     TrainingAssembly,
     TrainingService,
+    TriageResultNotFoundError,
+    TriageValidationError,
 )
 from project_planner.web.conventions import (
     COMMON_ERROR_RULES,
@@ -40,10 +43,12 @@ from project_planner.web.serialization import error_payload, expected_error_type
 from project_planner.web.training_serialization import (
     CreateRubricVersionRequest,
     StartGenerationRunRequest,
+    TriageItemRequest,
     serialize_generated_item,
     serialize_item_types,
     serialize_rubric_version,
     serialize_run,
+    serialize_triage_result,
 )
 
 __all__ = ["TRAINING_CROSS_ORIGIN_MESSAGE", "TRAINING_ERROR_RULES", "TRAINING_STATIC_DIR", "create_training_app"]
@@ -51,6 +56,7 @@ __all__ = ["TRAINING_CROSS_ORIGIN_MESSAGE", "TRAINING_ERROR_RULES", "TRAINING_ST
 TRAINING_STATIC_DIR = Path(__file__).resolve().parent / "training_static"
 TRAINING_CROSS_ORIGIN_MESSAGE = "Training actions must be started from the project-planner training page."
 TRAINING_FALLBACK_ERROR_CODE = "training_failed"
+HTTP_CONFLICT = 409
 _LOGGER = logging.getLogger(__name__)
 ServiceFactory = Callable[[], TrainingService]
 _reject_cross_origin = cross_origin_guard(TRAINING_CROSS_ORIGIN_MESSAGE)
@@ -69,6 +75,18 @@ TRAINING_ERROR_RULES: tuple[ErrorRule, ...] = (
         "Refresh the Runs and try again.",
     ),
     ErrorRule(
+        (TriageResultNotFoundError,),
+        HTTP_NOT_FOUND,
+        "triage_result_not_found",
+        "Refresh the Triage history and try again.",
+    ),
+    ErrorRule(
+        (NoActiveRubricVersionError,),
+        HTTP_CONFLICT,
+        "no_active_rubric",
+        "Derive or activate a Rubric Version on the Rubric view, then run Triage again.",
+    ),
+    ErrorRule(
         (RubricValidationError,),
         HTTP_BAD_REQUEST,
         "invalid_rubric",
@@ -79,6 +97,12 @@ TRAINING_ERROR_RULES: tuple[ErrorRule, ...] = (
         HTTP_BAD_REQUEST,
         "invalid_generation",
         "Choose at least one Item Type with a positive mix, at least one topic, a valid score range, and an active Rubric Version.",
+    ),
+    ErrorRule(
+        (TriageValidationError,),
+        HTTP_BAD_REQUEST,
+        "invalid_triage",
+        "Provide a title, description, and Item Type for the item being triaged.",
     ),
     *COMMON_ERROR_RULES,
 )
@@ -157,6 +181,39 @@ def _register_rubric_routes(app: FastAPI, factory: ServiceFactory) -> None:
             return {"rubric_version": serialize_rubric_version(service.activate_rubric_version(version_id))}
 
         return _call_training_backend(run)
+
+
+def _register_triage_routes(app: FastAPI, factory: ServiceFactory) -> None:
+    @app.get("/api/triage", summary="List Triage results")
+    def read_triage() -> dict[str, object]:
+        """Return persisted **Triage** history."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            results = service.list_triage_results()
+            return {"results": [serialize_triage_result(result) for result in results]}
+
+        return _call_training_backend(load)
+
+    @app.post("/api/triage", dependencies=[Depends(_reject_cross_origin)], summary="Run Triage")
+    def run_triage(payload: TriageItemRequest) -> dict[str, object]:
+        """Evaluate a **Project Board Item** against the active **Rubric Version**."""
+
+        def run() -> dict[str, object]:
+            service = factory()
+            return {"triage_result": serialize_triage_result(service.triage_item(payload.to_item()))}
+
+        return _call_training_backend(run)
+
+    @app.get("/api/triage/{triage_id}", summary="Get Triage result")
+    def read_triage_result(triage_id: int) -> dict[str, object]:
+        """Return one persisted **Triage** result."""
+
+        def load() -> dict[str, object]:
+            service = factory()
+            return {"triage_result": serialize_triage_result(service.get_triage_result(triage_id))}
+
+        return _call_training_backend(load)
 
 
 def _register_generation_routes(app: FastAPI, factory: ServiceFactory) -> None:
@@ -244,6 +301,7 @@ def create_training_app(settings: Settings | None = None, *, service_factory: Se
         return FileResponse(TRAINING_STATIC_DIR / "index.html")
 
     _register_rubric_routes(app, factory)
+    _register_triage_routes(app, factory)
     _register_generation_routes(app, factory)
     _register_generation_item_routes(app, factory)
     app.mount("/static", StaticFiles(directory=TRAINING_STATIC_DIR), name="static")

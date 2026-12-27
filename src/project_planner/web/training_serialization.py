@@ -12,16 +12,22 @@ from project_planner.training import (
     Run,
     SamplingConfig,
     SyntheticProjectBoardItem,
+    TriageDimensionResult,
+    TriageItem,
+    TriageResult,
 )
 
 __all__ = [
     "CreateRubricVersionRequest",
     "RubricDimensionPayload",
     "StartGenerationRunRequest",
+    "TriageItemRequest",
     "serialize_generated_item",
     "serialize_item_types",
     "serialize_rubric_version",
     "serialize_run",
+    "serialize_triage_dimension_result",
+    "serialize_triage_result",
 ]
 
 _DEFAULT_SAMPLING_CONFIG = SamplingConfig()
@@ -49,7 +55,7 @@ def serialize_run(run: Run) -> dict[str, object]:
     """Serialize a persisted **Run** for JSON responses and SSE progress events."""
     return {
         "id": run.id,
-        "kind": run.kind,
+        "kind": run.kind.value,
         "status": run.status.value,
         "total": run.total,
         "completed": run.completed,
@@ -85,6 +91,27 @@ def serialize_generated_item(item: SyntheticProjectBoardItem) -> dict[str, objec
         "provenance_metadata": item.provenance_metadata,
         "run_id": item.run_id,
         "created_at": item.created_at.isoformat(),
+    }
+
+
+def serialize_triage_dimension_result(result: TriageDimensionResult) -> dict[str, object]:
+    """Serialize one **Rubric** dimension's **Triage** score and feedback."""
+    return {"name": result.name, "score": result.score, "feedback": result.feedback}
+
+
+def serialize_triage_result(result: TriageResult) -> dict[str, object]:
+    """Serialize a persisted **Triage** result for the training web API."""
+    return {
+        "id": result.id,
+        "title": result.title,
+        "description": result.description,
+        "item_type": result.item_type,
+        "rubric_version_id": result.rubric_version_id,
+        "artifact_ref": result.artifact_ref,
+        "format_adherence": result.format_adherence,
+        "aggregate_score": result.aggregate_score,
+        "created_at": result.created_at.isoformat(),
+        "dimensions": [serialize_triage_dimension_result(dimension) for dimension in result.dimensions],
     }
 
 
@@ -124,3 +151,14 @@ class StartGenerationRunRequest(BaseModel):
             topics=tuple(self.topics),
             score_range=(self.min_score, self.max_score),
         )
+
+
+class TriageItemRequest(BaseModel):
+    """Payload for submitting a **Project Board Item** to **Triage**."""
+
+    title: str = ""
+    description: str = ""
+    item_type: str = ""
+
+    def to_item(self) -> TriageItem:
+        return TriageItem(title=self.title, description=self.description, item_type=self.item_type)

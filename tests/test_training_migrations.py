@@ -13,7 +13,15 @@ from sqlalchemy import Enum, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
 from project_planner.training import ItemType, Provenance, RunKind, RunStatus, TrainingDatabase, upgrade_database
-from project_planner.training.db import ProjectBoardItemRow, RubricDimensionRow, RubricVersionRow, RunRow, alembic_config
+from project_planner.training.db import (
+    ProjectBoardItemRow,
+    RubricDimensionRow,
+    RubricVersionRow,
+    RunRow,
+    TriageDimensionResultRow,
+    TriageResultRow,
+    alembic_config,
+)
 
 
 def _url(tmp_path: Path) -> str:
@@ -30,7 +38,15 @@ def test_upgrade_database_initializes_empty_sqlite_database_to_head(tmp_path: Pa
     assert database_file.exists()
     with TrainingDatabase(url, migrate=False) as database:
         inspector = inspect(database.engine)
-        assert {"rubric_versions", "rubric_dimensions", "project_board_items", "runs", "alembic_version"} <= database.table_names()
+        assert {
+            "rubric_versions",
+            "rubric_dimensions",
+            "project_board_items",
+            "runs",
+            "triage_results",
+            "triage_dimension_results",
+            "alembic_version",
+        } <= database.table_names()
 
         version_columns = {column["name"] for column in inspector.get_columns("rubric_versions")}
         assert {"id", "version_number", "is_active", "created_at"} <= version_columns
@@ -64,9 +80,15 @@ def test_upgrade_database_initializes_empty_sqlite_database_to_head(tmp_path: Pa
             "started_at",
             "completed_at",
         } <= run_columns
+        triage_columns = {column["name"] for column in inspector.get_columns("triage_results")}
+        assert {"id", "title", "description", "item_type", "rubric_version_id", "artifact_ref", "format_adherence", "created_at"} <= triage_columns
+        triage_dimension_columns = {column["name"] for column in inspector.get_columns("triage_dimension_results")}
+        assert {"id", "triage_result_id", "position", "name", "score", "feedback"} <= triage_dimension_columns
 
         foreign_keys = inspector.get_foreign_keys("rubric_dimensions")
         assert any(key["referred_table"] == "rubric_versions" for key in foreign_keys)
+        assert any(key["referred_table"] == "rubric_versions" for key in inspector.get_foreign_keys("triage_results"))
+        assert any(key["referred_table"] == "triage_results" for key in inspector.get_foreign_keys("triage_dimension_results"))
         assert any(key["referred_table"] == "runs" for key in inspector.get_foreign_keys("project_board_items"))
 
         with database.engine.connect() as connection:
@@ -176,6 +198,118 @@ def test_provenance_persists_stored_enum_values_and_enforces_check_constraint(tm
         assert "CHECK (provenance IN ('real', 'synthetic'))" in table_sql
 
 
+def test_create_engine_enforces_sqlite_foreign_keys_at_runtime(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url)
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        with database.engine.connect() as connection:
+            assert connection.execute(text("PRAGMA foreign_keys")).scalar_one() == 1
+
+        session.add(
+            ProjectBoardItemRow(
+                item_type="issue",
+                title="Orphaned item",
+                description="",
+                provenance=Provenance.REAL,
+                provenance_metadata={},
+                rubric_version_id=999,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+
+def test_schema_allows_at_most_one_active_rubric_version(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url)
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        session.add_all([RubricVersionRow(version_number=1, is_active=True), RubricVersionRow(version_number=2, is_active=True)])
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+
+def test_upgrade_database_is_idempotent(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url)
+    upgrade_database(url)
+
+    with TrainingDatabase(url, migrate=False) as database:
+        assert {"rubric_versions", "rubric_dimensions", "project_board_items", "runs", "triage_results", "triage_dimension_results"} <= database.table_names()
+
+
+def test_triage_tables_enforce_rubric_reference_score_range_and_cascade_dimensions(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url)
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        rubric_version = RubricVersionRow(version_number=1, is_active=True)
+        session.add(rubric_version)
+        session.commit()
+        triage = TriageResultRow(
+            title="Item",
+            description="Description",
+            item_type="issue",
+            rubric_version_id=rubric_version.id,
+            artifact_ref="baseline",
+            format_adherence=None,
+        )
+        session.add(triage)
+        session.flush()
+        session.add(
+            TriageDimensionResultRow(
+                triage_result_id=triage.id,
+                position=0,
+                name="Clarity",
+                score=11,
+                feedback="Out of range.",
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+        session.add_all(
+            [
+                TriageResultRow(
+                    title="Orphan",
+                    description="Description",
+                    item_type="issue",
+                    rubric_version_id=999,
+                    artifact_ref="baseline",
+                    format_adherence=None,
+                )
+            ]
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+        valid_triage = TriageResultRow(
+            title="Valid item",
+            description="Description",
+            item_type="user_story",
+            rubric_version_id=rubric_version.id,
+            artifact_ref="baseline",
+            format_adherence=True,
+        )
+        session.add(valid_triage)
+        session.flush()
+        dimension_result = TriageDimensionResultRow(
+            triage_result_id=valid_triage.id,
+            position=0,
+            name="Clarity",
+            score=8,
+            feedback="Clear.",
+        )
+        session.add(dimension_result)
+        session.commit()
+        dimension_id = dimension_result.id
+        session.delete(session.get(TriageResultRow, valid_triage.id))
+        session.commit()
+        assert session.get(TriageDimensionResultRow, dimension_id) is None
+
+
 def test_item_type_persists_stored_enum_values_and_enforces_check_constraint(tmp_path: Path) -> None:
     url = _url(tmp_path)
     upgrade_database(url)
@@ -249,47 +383,6 @@ def test_run_kind_persists_stored_enum_value_and_enforces_check_constraint(tmp_p
         with pytest.raises(IntegrityError):
             session.commit()
         session.rollback()
-
-
-def test_create_engine_enforces_sqlite_foreign_keys_at_runtime(tmp_path: Path) -> None:
-    url = _url(tmp_path)
-    upgrade_database(url)
-    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
-        with database.engine.connect() as connection:
-            assert connection.execute(text("PRAGMA foreign_keys")).scalar_one() == 1
-
-        session.add(
-            ProjectBoardItemRow(
-                item_type="issue",
-                title="Orphaned item",
-                description="",
-                provenance=Provenance.REAL,
-                provenance_metadata={},
-                rubric_version_id=999,
-            )
-        )
-        with pytest.raises(IntegrityError):
-            session.commit()
-        session.rollback()
-
-
-def test_schema_allows_at_most_one_active_rubric_version(tmp_path: Path) -> None:
-    url = _url(tmp_path)
-    upgrade_database(url)
-    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
-        session.add_all([RubricVersionRow(version_number=1, is_active=True), RubricVersionRow(version_number=2, is_active=True)])
-        with pytest.raises(IntegrityError):
-            session.commit()
-        session.rollback()
-
-
-def test_upgrade_database_is_idempotent(tmp_path: Path) -> None:
-    url = _url(tmp_path)
-    upgrade_database(url)
-    upgrade_database(url)
-
-    with TrainingDatabase(url, migrate=False) as database:
-        assert {"rubric_versions", "rubric_dimensions", "project_board_items"} <= database.table_names()
 
 
 def test_runs_schema_persists_status_progress_timestamps_and_errors_with_checks(tmp_path: Path) -> None:
@@ -393,7 +486,7 @@ def test_generation_migration_preserves_existing_project_board_items_and_rubric_
 
 def test_enum_migration_preserves_existing_generation_runs(tmp_path: Path) -> None:
     url = _url(tmp_path)
-    upgrade_database(url, revision="0002_generation_runs")
+    upgrade_database(url, revision="0003_generation_runs")
     with TrainingDatabase(url, migrate=False) as database, database.session() as session:
         created_at = datetime(2026, 12, 26, tzinfo=UTC).isoformat()
         session.execute(

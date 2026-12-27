@@ -1,7 +1,7 @@
 """Store Item Type and Run kind as constrained enums.
 
-Revision ID: 0003_enum_item_type_and_run_kind
-Revises: 0002_generation_runs
+Revision ID: 0004_enum_item_type_and_run_kind
+Revises: 0003_generation_runs
 Create Date: 2026-12-27
 """
 
@@ -14,8 +14,8 @@ from alembic import op
 
 from project_planner.training.models import ItemType, RunKind
 
-revision: str = "0003_enum_item_type_and_run_kind"
-down_revision: str | None = "0002_generation_runs"
+revision: str = "0004_enum_item_type_and_run_kind"
+down_revision: str | None = "0003_generation_runs"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

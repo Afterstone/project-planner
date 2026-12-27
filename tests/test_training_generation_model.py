@@ -20,7 +20,7 @@ from project_planner.training import (
     QualityProfile,
     RubricVersion,
 )
-from project_planner.training.generation_model import ItemGenerationSignature, expected_writing_form
+from project_planner.training.generation_model import ItemGenerationSignature, generation_writing_form
 
 
 class _FakePredictor:
@@ -51,16 +51,16 @@ def _target(item_type: ItemType = ItemType.USER_STORY) -> GenerationTarget:
     )
 
 
-def test_expected_writing_form_requires_user_story_form_for_user_story_item_type() -> None:
-    form = expected_writing_form(ItemType.USER_STORY)
+def test_generation_writing_form_requires_user_story_form_for_user_story_item_type() -> None:
+    form = generation_writing_form(ItemType.USER_STORY)
 
     assert "As a" in form
     assert "I want" in form
     assert "so that" in form
-    assert expected_writing_form(ItemType.BUG) != form
-    assert expected_writing_form(ItemType.INCIDENT)
-    assert expected_writing_form(ItemType.CHANGE_REQUEST)
-    assert expected_writing_form(ItemType.ISSUE)
+    assert generation_writing_form(ItemType.BUG) != form
+    assert generation_writing_form(ItemType.INCIDENT)
+    assert generation_writing_form(ItemType.CHANGE_REQUEST)
+    assert generation_writing_form(ItemType.ISSUE)
 
 
 def test_llm_item_writer_passes_target_context_and_returns_draft_with_generator_model() -> None:

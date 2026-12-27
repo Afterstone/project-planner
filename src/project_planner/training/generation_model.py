@@ -24,11 +24,11 @@ __all__ = [
     "ItemGenerationSignature",
     "ItemWriter",
     "LLMItemWriter",
-    "expected_writing_form",
+    "generation_writing_form",
 ]
 
 
-def expected_writing_form(item_type: ItemType) -> str:
+def generation_writing_form(item_type: ItemType) -> str:
     """Return the writing form expected for ``item_type``."""
     try:
         return ITEM_TYPE_DEFINITIONS[item_type].writing_form
@@ -136,7 +136,7 @@ class LLMItemWriter:
         inputs = {
             "rubric": _render_rubric(rubric),
             "item_type": target.item_type.value,
-            "writing_form": expected_writing_form(target.item_type),
+            "writing_form": generation_writing_form(target.item_type),
             "topic": target.topic,
             "quality_profile": _render_quality_profile(target.quality_profile),
         }

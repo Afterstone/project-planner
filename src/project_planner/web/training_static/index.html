@@ -10,18 +10,19 @@
     <header class="topbar">
       <div>
         <p class="eyebrow">Synthetic training</p>
-        <h1 id="view-title">Rubric</h1>
+        <h1>Training workbench</h1>
       </div>
       <nav class="tabs" aria-label="Training views">
-        <a class="tab active" href="#rubric" data-view-link="rubric" aria-current="page">Rubric</a>
-        <a class="tab" href="#generate" data-view-link="generate">Generate / grade</a>
+        <button class="tab active" type="button" data-view="rubric" aria-current="page" data-keep-enabled="true">Rubric</button>
+        <button class="tab" type="button" data-view="triage" data-keep-enabled="true">Triage</button>
+        <button class="tab" type="button" data-view="generate" data-keep-enabled="true">Generate / grade</button>
       </nav>
     </header>
 
     <main class="layout">
       <div id="alert" class="alert" role="alert" hidden></div>
 
-      <div class="view-panel" data-view-panel="rubric">
+      <div id="rubric-view" class="view">
         <section class="panel toolbar-panel" aria-labelledby="rubric-actions-heading">
           <div>
             <h2 id="rubric-actions-heading">Rubric Versions</h2>
@@ -66,7 +67,55 @@
         </section>
       </div>
 
-      <div class="view-panel" data-view-panel="generate" hidden>
+      <div id="triage-view" class="view" hidden>
+        <section class="panel toolbar-panel" aria-labelledby="triage-heading">
+          <div>
+            <h2 id="triage-heading">Triage workbench</h2>
+            <p class="muted">Evaluate a Project Board Item against the active Rubric Version with the baseline Triager program.</p>
+          </div>
+          <span id="triage-rubric-badge" class="badge">No active Rubric Version</span>
+        </section>
+
+        <section class="panel" aria-labelledby="triage-form-heading">
+          <h2 id="triage-form-heading">Project Board Item</h2>
+          <form id="triage-form" class="triage-form">
+            <label>
+              Title
+              <input id="triage-title" name="title" type="text" required />
+            </label>
+            <label>
+              Description
+              <textarea id="triage-description" name="description" rows="5" required></textarea>
+            </label>
+            <label>
+              Item Type
+              <input id="triage-item-type" name="item_type" type="text" list="item-type-options" value="user_story" required />
+              <datalist id="item-type-options"></datalist>
+            </label>
+            <div class="actions">
+              <button id="triage-submit-button" class="primary" type="submit">Run Triage</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel" aria-labelledby="triage-result-heading">
+          <div class="section-head">
+            <h2 id="triage-result-heading">Triage result</h2>
+          </div>
+          <div id="triage-result" class="triage-result">
+            <p class="muted">Submit an item to see its Triage result.</p>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="triage-history-heading">
+          <div class="section-head">
+            <h2 id="triage-history-heading">Triage history</h2>
+          </div>
+          <div id="triage-history" class="versions-list"></div>
+        </section>
+      </div>
+
+      <div id="generation-view" class="view" hidden>
         <section class="panel" aria-labelledby="generation-heading">
           <div class="section-head">
             <div>
