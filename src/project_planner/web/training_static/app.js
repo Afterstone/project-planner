@@ -1,12 +1,11 @@
 "use strict";
 
 const ANCHOR_COUNT = 10;
-const ITEM_TYPE_LABELS = {
-  user_story: "User story",
-  bug: "Bug",
-  incident: "Incident",
-  change_request: "Change request",
-  issue: "Issue",
+const RUN_STATUS_META = {
+  pending: { label: "Pending", className: "badge" },
+  running: { label: "Running", className: "badge running" },
+  completed: { label: "Completed", className: "badge active" },
+  failed: { label: "Failed", className: "badge danger" },
 };
 
 const state = {
@@ -16,6 +15,7 @@ const state = {
   busy: false,
   runs: [],
   items: [],
+  itemTypes: [],
   latestRunId: null,
   eventSource: null,
 };
@@ -97,22 +97,29 @@ function formatDate(value) {
 }
 
 function itemTypeLabel(value) {
-  return ITEM_TYPE_LABELS[value] || value;
+  const match = state.itemTypes.find((itemType) => itemType.value === value);
+  return match ? match.label : value;
 }
 
-function runStatusLabel(status) {
-  if (status === "pending") return "Pending";
-  if (status === "running") return "Running";
-  if (status === "completed") return "Completed";
-  if (status === "failed") return "Failed";
-  return status || "Unknown";
+function runStatusMeta(status) {
+  return RUN_STATUS_META[status] || { label: status || "Unknown", className: "badge" };
 }
 
-function runStatusClass(status) {
-  if (status === "completed") return "badge active";
-  if (status === "failed") return "badge danger";
-  if (status === "running") return "badge running";
-  return "badge";
+function renderItemTypeMix() {
+  els.itemTypeMix.replaceChildren();
+  for (const itemType of state.itemTypes) {
+    const label = document.createElement("label");
+    label.append(`${itemType.label} `);
+    const input = document.createElement("input");
+    input.id = `mix-${itemType.value}`;
+    input.dataset.itemType = itemType.value;
+    input.type = "number";
+    input.min = "0";
+    input.step = "1";
+    input.value = "1";
+    label.append(input);
+    els.itemTypeMix.append(label);
+  }
 }
 
 function dimensionCard(dimension) {
@@ -387,8 +394,9 @@ function renderLatestRun() {
     els.latestRun.append(empty);
     return;
   }
-  els.runStatusBadge.textContent = runStatusLabel(run.status);
-  els.runStatusBadge.className = runStatusClass(run.status);
+  const status = runStatusMeta(run.status);
+  els.runStatusBadge.textContent = status.label;
+  els.runStatusBadge.className = status.className;
 
   const head = document.createElement("div");
   head.className = "run-head";
@@ -430,8 +438,9 @@ function renderRuns() {
     const name = document.createElement("strong");
     name.textContent = `Run #${run.id}`;
     const badge = document.createElement("span");
-    badge.className = runStatusClass(run.status);
-    badge.textContent = runStatusLabel(run.status);
+    const status = runStatusMeta(run.status);
+    badge.className = status.className;
+    badge.textContent = status.label;
     meta.append(name, badge, progressElement(run));
     if (run.error) {
       const error = document.createElement("span");
@@ -516,12 +525,18 @@ async function loadGeneratedItems() {
 }
 
 async function loadGeneration() {
-  const [runsData, itemsData] = await Promise.all([requestJson("api/generation/runs"), requestJson("api/generation/items")]);
+  const [runsData, itemsData, itemTypesData] = await Promise.all([
+    requestJson("api/generation/runs"),
+    requestJson("api/generation/items"),
+    requestJson("api/generation/item-types"),
+  ]);
   state.runs = runsData.runs || [];
   if (state.latestRunId === null && state.runs.length > 0) {
     state.latestRunId = state.runs[0].id;
   }
   state.items = itemsData.items || [];
+  state.itemTypes = itemTypesData.item_types || [];
+  renderItemTypeMix();
   renderLatestRun();
   renderRuns();
   renderGeneratedItems();
@@ -656,6 +671,7 @@ function init() {
   els.editorDimensions = document.getElementById("editor-dimensions");
   els.generationRubricBadge = document.getElementById("generation-rubric-badge");
   els.generationForm = document.getElementById("generation-form");
+  els.itemTypeMix = document.getElementById("item-type-mix");
   els.generationCount = document.getElementById("generation-count");
   els.generationMinScore = document.getElementById("generation-min-score");
   els.generationMaxScore = document.getElementById("generation-max-score");

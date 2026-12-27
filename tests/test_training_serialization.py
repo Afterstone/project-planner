@@ -14,6 +14,7 @@ from project_planner.training import (
     QualityProfile,
     RubricVersion,
     Run,
+    RunKind,
     RunStatus,
     SyntheticProjectBoardItem,
 )
@@ -21,6 +22,7 @@ from project_planner.web.training_serialization import (
     CreateRubricVersionRequest,
     StartGenerationRunRequest,
     serialize_generated_item,
+    serialize_item_types,
     serialize_rubric_version,
     serialize_run,
 )
@@ -55,7 +57,7 @@ def test_create_rubric_version_request_converts_payload_to_rubric_dimensions() -
 def test_serialize_run_emits_status_progress_timestamps_and_errors() -> None:
     run = Run(
         id=7,
-        kind="generation",
+        kind=RunKind.GENERATION,
         status=RunStatus.FAILED,
         total=4,
         completed=1,
@@ -141,3 +143,13 @@ def test_start_generation_run_request_rejects_unknown_item_type_and_invalid_conf
         StartGenerationRunRequest.model_validate({"item_type_mix": {"epic": 1}}).to_config()
     with pytest.raises(GenerationValidationError, match="count must be greater than 0"):
         StartGenerationRunRequest.model_validate({"count": 0}).to_config()
+
+
+def test_serialize_item_types_lists_labels_for_every_item_type_in_order() -> None:
+    assert serialize_item_types() == [
+        {"value": "user_story", "label": "User story"},
+        {"value": "bug", "label": "Bug"},
+        {"value": "incident", "label": "Incident"},
+        {"value": "change_request", "label": "Change request"},
+        {"value": "issue", "label": "Issue"},
+    ]

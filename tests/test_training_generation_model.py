@@ -16,7 +16,7 @@ from project_planner.training import (
     GenerationTarget,
     GenerationValidationError,
     ItemType,
-    LLMItemGenerator,
+    LLMItemWriter,
     QualityProfile,
     RubricVersion,
 )
@@ -63,16 +63,16 @@ def test_expected_writing_form_requires_user_story_form_for_user_story_item_type
     assert expected_writing_form(ItemType.ISSUE)
 
 
-def test_llm_item_generator_passes_target_context_and_returns_draft_with_generator_model() -> None:
+def test_llm_item_writer_passes_target_context_and_returns_draft_with_generator_model() -> None:
     predictor = _FakePredictor(
         SimpleNamespace(
             title="  Add password reset  ",
             description="  As a returning user, I want to reset my password so that I can regain access.  ",
         )
     )
-    generator = LLMItemGenerator(model_name="strong-model-v1", predictor=predictor)
+    writer = LLMItemWriter(model_name="strong-model-v1", predictor=predictor)
 
-    draft = generator.generate(target=_target(), rubric=_rubric())
+    draft = writer.write(target=_target(), rubric=_rubric())
 
     assert draft.title == "Add password reset"
     assert draft.description == "As a returning user, I want to reset my password so that I can regain access."
@@ -97,11 +97,11 @@ def test_llm_item_generator_passes_target_context_and_returns_draft_with_generat
         (SimpleNamespace(title="Title", description="  "), "empty description"),
     ],
 )
-def test_llm_item_generator_reports_missing_or_empty_fields_as_readable_error(response: object, message: str) -> None:
-    generator = LLMItemGenerator(model_name="strong-model-v1", predictor=_FakePredictor(response))
+def test_llm_item_writer_reports_missing_or_empty_fields_as_readable_error(response: object, message: str) -> None:
+    writer = LLMItemWriter(model_name="strong-model-v1", predictor=_FakePredictor(response))
 
     with pytest.raises(LLMResponseError, match=message):
-        generator.generate(target=_target(), rubric=_rubric())
+        writer.write(target=_target(), rubric=_rubric())
 
 
 def test_generation_target_requires_a_topic_and_generated_draft_rejects_empty_content() -> None:
@@ -117,7 +117,7 @@ def test_generation_target_requires_a_topic_and_generated_draft_rejects_empty_co
         GeneratedItemDraft(title="Title", description="Description", generator_model=" ")
 
 
-def test_llm_item_generator_defaults_to_dspy_predictor_and_lazy_lm_factory(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_llm_item_writer_defaults_to_dspy_predictor_and_lazy_lm_factory(monkeypatch: pytest.MonkeyPatch) -> None:
     constructed_signatures: list[object] = []
     calls: list[dict[str, object]] = []
     contexts: list[dict[str, object]] = []
@@ -146,17 +146,17 @@ def test_llm_item_generator_defaults_to_dspy_predictor_and_lazy_lm_factory(monke
 
     monkeypatch.setattr(dspy, "Predict", _CapturingPredictor)
     monkeypatch.setattr(dspy, "context", _RecordingContext)
-    generator = LLMItemGenerator(model_name="strong", lm_factory=factory)  # type: ignore[arg-type]
+    writer = LLMItemWriter(model_name="strong", lm_factory=factory)  # type: ignore[arg-type]
 
-    generator.generate(target=_target(ItemType.BUG), rubric=_rubric())
-    generator.generate(target=_target(ItemType.BUG), rubric=_rubric())
+    writer.write(target=_target(ItemType.BUG), rubric=_rubric())
+    writer.write(target=_target(ItemType.BUG), rubric=_rubric())
 
     assert constructed_signatures == [ItemGenerationSignature]
     assert len(calls) == 2
     assert contexts == [{"lm": sentinel_lm}, {"lm": sentinel_lm}]
 
 
-def test_llm_item_generator_surfaces_config_error_before_calling_model() -> None:
+def test_llm_item_writer_surfaces_config_error_before_calling_model() -> None:
     calls: list[object] = []
 
     def predictor(**kwargs: object) -> object:
@@ -166,9 +166,9 @@ def test_llm_item_generator_surfaces_config_error_before_calling_model() -> None
     def factory() -> object:
         raise LLMConfigError("Strong LLM role: LLM_STRONG_MODEL is not set.")
 
-    generator = LLMItemGenerator(model_name="<unset>", predictor=predictor, lm_factory=factory)  # type: ignore[arg-type]
+    writer = LLMItemWriter(model_name="<unset>", predictor=predictor, lm_factory=factory)  # type: ignore[arg-type]
 
     with pytest.raises(LLMConfigError, match="LLM_STRONG_MODEL is not set"):
-        generator.generate(target=_target(), rubric=_rubric())
+        writer.write(target=_target(), rubric=_rubric())
 
     assert calls == []

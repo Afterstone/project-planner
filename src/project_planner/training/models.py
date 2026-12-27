@@ -12,17 +12,21 @@ from project_planner.training.errors import GenerationValidationError, RubricVal
 
 __all__ = [
     "ANCHOR_COUNT",
+    "ITEM_TYPE_DEFINITIONS",
     "MAX_SCORE",
     "MIN_SCORE",
     "GenerationTarget",
     "ItemType",
+    "ItemTypeDefinition",
     "Provenance",
     "QualityProfile",
     "RubricDimension",
     "RubricVersion",
     "Run",
+    "RunKind",
     "RunStatus",
     "SyntheticProjectBoardItem",
+    "unpack_pair",
     "validate_dimensions",
 ]
 
@@ -48,6 +52,53 @@ class ItemType(StrEnum):
     CHANGE_REQUEST = "change_request"
     ISSUE = "issue"
 
+    @classmethod
+    def parse(cls, value: object) -> ItemType:
+        """Return the matching **Item Type**, raising a readable error for unknown values."""
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, str):
+            try:
+                return cls(value)
+            except ValueError:
+                pass
+        supported = ", ".join(member.value for member in cls)
+        raise GenerationValidationError(f"Unknown Item Type {value!r}. Expected one of: {supported}.")
+
+
+@dataclass(frozen=True, slots=True)
+class ItemTypeDefinition:
+    """Display label and expected writing form for one **Item Type**."""
+
+    label: str
+    writing_form: str
+
+
+ITEM_TYPE_DEFINITIONS: dict[ItemType, ItemTypeDefinition] = {
+    ItemType.USER_STORY: ItemTypeDefinition(
+        label="User story",
+        writing_form='User Story: write the description as "As a [user], I want [goal] so that [reason]", optionally followed by additional information.',
+    ),
+    ItemType.BUG: ItemTypeDefinition(
+        label="Bug",
+        writing_form="Bug report: describe the observed behaviour, expected behaviour, and steps to reproduce.",
+    ),
+    ItemType.INCIDENT: ItemTypeDefinition(
+        label="Incident",
+        writing_form="Incident report: describe the impact, timeline, and current status.",
+    ),
+    ItemType.CHANGE_REQUEST: ItemTypeDefinition(
+        label="Change request",
+        writing_form="Change request: describe the requested change, rationale, and scope.",
+    ),
+    ItemType.ISSUE: ItemTypeDefinition(
+        label="Issue",
+        writing_form="Issue: describe the problem, context, and expected outcome.",
+    ),
+}
+if set(ITEM_TYPE_DEFINITIONS) != set(ItemType):
+    raise RuntimeError("ITEM_TYPE_DEFINITIONS must define every ItemType exactly once.")
+
 
 class RunStatus(StrEnum):
     """Lifecycle status of a persisted background **Run**."""
@@ -58,7 +109,21 @@ class RunStatus(StrEnum):
     FAILED = "failed"
 
 
+class RunKind(StrEnum):
+    """Kind of pipeline operation a persisted background **Run** executes."""
+
+    GENERATION = "generation"
+
+
 TERMINAL_RUN_STATUSES = frozenset({RunStatus.COMPLETED, RunStatus.FAILED})
+
+
+def unpack_pair(value: object, *, message: str) -> tuple[Any, Any]:
+    """Unpack a two-element tuple or list, raising ``message`` for any other shape."""
+    if not isinstance(value, tuple | list) or len(value) != _PAIR_LENGTH:
+        raise GenerationValidationError(message)
+    first, second = value
+    return first, second
 
 
 def _clean_text(value: object, *, field: str) -> str:
@@ -145,9 +210,7 @@ class QualityProfile:
         normalized: list[tuple[str, int]] = []
         seen: dict[str, str] = {}
         for item in raw_scores:
-            if not isinstance(item, tuple | list) or len(item) != _PAIR_LENGTH:
-                raise GenerationValidationError("Quality Profile target scores must be (dimension name, score) pairs.")
-            name, score = item
+            name, score = unpack_pair(item, message="Quality Profile target scores must be (dimension name, score) pairs.")
             if not isinstance(name, str) or not name.strip():
                 raise GenerationValidationError("Quality Profile dimension name must not be empty.")
             cleaned_name = name.strip()
@@ -200,7 +263,7 @@ class Run:
     """A persisted background **Run** with progress, timestamps, and readable errors."""
 
     id: int
-    kind: str
+    kind: RunKind
     status: RunStatus
     total: int
     completed: int

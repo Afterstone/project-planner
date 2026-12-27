@@ -20,6 +20,7 @@ from project_planner.training import (
     QualityProfile,
     RubricDimension,
     Run,
+    RunKind,
     RunNotFoundError,
     RunStatus,
     SamplingConfig,
@@ -36,7 +37,7 @@ class _FakeRubricDeriver:
         return self.dimensions
 
 
-class _FakeGenerator:
+class _FakeWriter:
     def __init__(
         self,
         *,
@@ -53,7 +54,7 @@ class _FakeGenerator:
         self.release.set()
         self._lock = threading.Lock()
 
-    def generate(self, *, target: GenerationTarget, rubric: object) -> GeneratedItemDraft:
+    def write(self, *, target: GenerationTarget, rubric: object) -> GeneratedItemDraft:
         del rubric
         with self._lock:
             call_number = len(self.calls) + 1
@@ -89,21 +90,21 @@ class _FixedSamplingStrategy:
 def _service(
     tmp_path: Path,
     *,
-    generator: _FakeGenerator | None = None,
+    writer: _FakeWriter | None = None,
     sampling_strategy: object | None = None,
 ) -> TrainingService:
     return TrainingService(
         database_url=f"sqlite:///{tmp_path / 'training.db'}",
         rubric_deriver=_FakeRubricDeriver(),
-        item_generator=generator or _FakeGenerator(),
+        item_writer=writer or _FakeWriter(),
         sampling_strategy=sampling_strategy,  # type: ignore[arg-type]
         rules_loader=_RulesLoader(),
     )
 
 
 def test_generation_run_persists_progress_items_and_provenance(tmp_path: Path) -> None:
-    generator = _FakeGenerator(generator_model="strong-model-v2")
-    service = _service(tmp_path, generator=generator)
+    writer = _FakeWriter(generator_model="strong-model-v2")
+    service = _service(tmp_path, writer=writer)
     rubric = service.derive_rubric()
     config = SamplingConfig(
         count=3,
@@ -115,7 +116,7 @@ def test_generation_run_persists_progress_items_and_provenance(tmp_path: Path) -
     started = service.start_generation_run(config)
 
     assert started.status is RunStatus.PENDING
-    assert started.kind == "generation"
+    assert started.kind is RunKind.GENERATION
     assert started.total == 3
     assert started.completed == 0
     assert started.progress == 0.0
@@ -165,7 +166,7 @@ def test_generation_run_persists_progress_items_and_provenance(tmp_path: Path) -
         "bug description 2 for billing",
         "user_story description 3 for authentication",
     ]
-    assert [target.item_type for target, _ in generator.calls] == [ItemType.USER_STORY, ItemType.BUG, ItemType.USER_STORY]
+    assert [target.item_type for target, _ in writer.calls] == [ItemType.USER_STORY, ItemType.BUG, ItemType.USER_STORY]
 
 
 def test_generation_run_status_and_items_survive_service_restart(tmp_path: Path) -> None:
@@ -179,7 +180,7 @@ def test_generation_run_status_and_items_survive_service_restart(tmp_path: Path)
     reopened = TrainingService(
         database_url=f"sqlite:///{tmp_path / 'training.db'}",
         rubric_deriver=_FakeRubricDeriver(),
-        item_generator=_FakeGenerator(),
+        item_writer=_FakeWriter(),
         rules_loader=_RulesLoader(),
     )
 
@@ -191,8 +192,8 @@ def test_generation_run_status_and_items_survive_service_restart(tmp_path: Path)
 
 
 def test_failed_generation_run_persists_readable_error_and_retains_earlier_items(tmp_path: Path) -> None:
-    generator = _FakeGenerator(fail_on_call=2, error=RuntimeError("provider unavailable"))
-    service = _service(tmp_path, generator=generator)
+    writer = _FakeWriter(fail_on_call=2, error=RuntimeError("provider unavailable"))
+    service = _service(tmp_path, writer=writer)
     service.derive_rubric()
     started = service.start_generation_run(SamplingConfig(count=3, item_type_mix=((ItemType.BUG, 1),), topics=("billing",)))
 
@@ -209,16 +210,16 @@ def test_failed_generation_run_persists_readable_error_and_retains_earlier_items
     assert service.list_runs() == (failed,)
 
 
-def test_generation_run_fails_readably_when_generator_returns_invalid_draft(tmp_path: Path) -> None:
-    class _InvalidGenerator:
-        def generate(self, *, target: GenerationTarget, rubric: object) -> GeneratedItemDraft:
+def test_generation_run_fails_readably_when_writer_returns_invalid_draft(tmp_path: Path) -> None:
+    class _InvalidWriter:
+        def write(self, *, target: GenerationTarget, rubric: object) -> GeneratedItemDraft:
             del target, rubric
             raise GenerationValidationError("A generated item must include a non-empty title.")
 
     service = TrainingService(
         database_url=f"sqlite:///{tmp_path / 'training.db'}",
         rubric_deriver=_FakeRubricDeriver(),
-        item_generator=_InvalidGenerator(),
+        item_writer=_InvalidWriter(),
         rules_loader=_RulesLoader(),
     )
     service.derive_rubric()
@@ -232,22 +233,22 @@ def test_generation_run_fails_readably_when_generator_returns_invalid_draft(tmp_
     assert failed.completed_at is not None
 
 
-def test_start_generation_requires_active_rubric_version_and_generator(tmp_path: Path) -> None:
+def test_start_generation_requires_active_rubric_version_and_writer(tmp_path: Path) -> None:
     service = _service(tmp_path)
 
     with pytest.raises(GenerationValidationError, match="active Rubric Version"):
         service.start_generation_run(SamplingConfig(count=1))
 
     service.derive_rubric()
-    no_generator = TrainingService(
+    no_writer = TrainingService(
         database_url=f"sqlite:///{tmp_path / 'other.db'}",
         rubric_deriver=_FakeRubricDeriver(),
         rules_loader=_RulesLoader(),
     )
-    no_generator.derive_rubric()
-    with pytest.raises(GenerationValidationError, match="strong Item Generator"):
-        no_generator.start_generation_run(SamplingConfig(count=1))
-    assert no_generator.list_runs() == ()
+    no_writer.derive_rubric()
+    with pytest.raises(GenerationValidationError, match="strong Item Writer"):
+        no_writer.start_generation_run(SamplingConfig(count=1))
+    assert no_writer.list_runs() == ()
 
 
 def test_rejects_sampling_target_whose_quality_profile_does_not_match_active_rubric(tmp_path: Path) -> None:
@@ -273,8 +274,8 @@ def test_pluggable_sampling_strategy_supplies_generation_targets_and_sampling_co
         topic="outage",
     )
     strategy = _FixedSamplingStrategy((target,))
-    generator = _FakeGenerator()
-    service = _service(tmp_path, generator=generator, sampling_strategy=strategy)
+    writer = _FakeWriter()
+    service = _service(tmp_path, writer=writer, sampling_strategy=strategy)
     rubric = service.derive_rubric()
     config = SamplingConfig(count=1, item_type_mix=((ItemType.BUG, 1),), topics=("ignored",))
 
@@ -290,13 +291,13 @@ def test_pluggable_sampling_strategy_supplies_generation_targets_and_sampling_co
     context = item.provenance_metadata["sampling_context"]
     assert context["strategy"] == "fixed"
     assert context["topic"] == "outage"
-    assert generator.calls[0][0] == target
+    assert writer.calls[0][0] == target
 
 
 def test_iter_run_events_streams_running_progress_until_completed(tmp_path: Path) -> None:
-    generator = _FakeGenerator()
-    generator.release.clear()
-    service = _service(tmp_path, generator=generator)
+    writer = _FakeWriter()
+    writer.release.clear()
+    service = _service(tmp_path, writer=writer)
     service.derive_rubric()
     started = service.start_generation_run(SamplingConfig(count=2, item_type_mix=((ItemType.ISSUE, 1),), topics=("planning",)))
 
@@ -307,7 +308,7 @@ def test_iter_run_events_streams_running_progress_until_completed(tmp_path: Path
 
     listener = threading.Thread(target=consume, daemon=True)
     listener.start()
-    assert generator.started.wait(timeout=5)
+    assert writer.started.wait(timeout=5)
     deadline = time.monotonic() + 5
     while not events and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -315,7 +316,7 @@ def test_iter_run_events_streams_running_progress_until_completed(tmp_path: Path
     while service.get_run(started.id).status is not RunStatus.RUNNING and time.monotonic() < deadline:
         time.sleep(0.01)
     assert service.get_run(started.id).status is RunStatus.RUNNING
-    generator.release.set()
+    writer.release.set()
     listener.join(timeout=5)
 
     assert not listener.is_alive()

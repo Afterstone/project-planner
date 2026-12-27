@@ -11,42 +11,40 @@ import dspy
 
 from project_planner.llm_response import LLMResponseError, require_fields
 from project_planner.training.errors import GenerationValidationError
-from project_planner.training.models import GenerationTarget, ItemType, QualityProfile, RubricVersion
+from project_planner.training.models import (
+    ITEM_TYPE_DEFINITIONS,
+    GenerationTarget,
+    ItemType,
+    QualityProfile,
+    RubricVersion,
+)
 
 __all__ = [
     "GeneratedItemDraft",
     "ItemGenerationSignature",
-    "ItemGenerator",
-    "LLMItemGenerator",
+    "ItemWriter",
+    "LLMItemWriter",
     "expected_writing_form",
 ]
-
-_WRITING_FORMS: dict[ItemType, str] = {
-    ItemType.USER_STORY: ('User Story: write the description as "As a [user], I want [goal] so that [reason]", optionally followed by additional information.'),
-    ItemType.BUG: "Bug report: describe the observed behaviour, expected behaviour, and steps to reproduce.",
-    ItemType.INCIDENT: "Incident report: describe the impact, timeline, and current status.",
-    ItemType.CHANGE_REQUEST: "Change request: describe the requested change, rationale, and scope.",
-    ItemType.ISSUE: "Issue: describe the problem, context, and expected outcome.",
-}
 
 
 def expected_writing_form(item_type: ItemType) -> str:
     """Return the writing form expected for ``item_type``."""
     try:
-        return _WRITING_FORMS[item_type]
+        return ITEM_TYPE_DEFINITIONS[item_type].writing_form
     except KeyError as exc:
         raise GenerationValidationError(f"Unsupported Item Type: {item_type!r}.") from exc
 
 
-class ItemGenerator(Protocol):
+class ItemWriter(Protocol):
     """Strong-model collaborator that writes one **Synthetic Project Board Item**."""
 
-    def generate(self, *, target: GenerationTarget, rubric: RubricVersion) -> GeneratedItemDraft: ...
+    def write(self, *, target: GenerationTarget, rubric: RubricVersion) -> GeneratedItemDraft: ...
 
 
 @dataclass(frozen=True, slots=True)
 class GeneratedItemDraft:
-    """Title, description, and generator model returned by an **Item Generator**."""
+    """Title, description, and generator model returned by an **Item Writer**."""
 
     title: str
     description: str
@@ -99,7 +97,7 @@ def _render_quality_profile(profile: QualityProfile) -> str:
     return "\n".join(lines)
 
 
-class LLMItemGenerator:
+class LLMItemWriter:
     """Use the strong-role DSPy LM to generate a **Synthetic Project Board Item**.
 
     The LM is built lazily through ``lm_factory`` so starting a **Run** does not require the
@@ -132,8 +130,8 @@ class LLMItemGenerator:
                 self._lm = self._lm_factory()
         return self._lm
 
-    def generate(self, *, target: GenerationTarget, rubric: RubricVersion) -> GeneratedItemDraft:
-        """Generate one item for ``target`` against ``rubric``."""
+    def write(self, *, target: GenerationTarget, rubric: RubricVersion) -> GeneratedItemDraft:
+        """Write one item for ``target`` against ``rubric``."""
         predictor = cast("Callable[..., object]", self._predictor)
         inputs = {
             "rubric": _render_rubric(rubric),
@@ -149,10 +147,11 @@ class LLMItemGenerator:
         else:
             prediction = predictor(**inputs)
         raw_title, raw_description = require_fields(prediction, "title", "description")
-        title = raw_title.strip() if isinstance(raw_title, str) else ""
-        description = raw_description.strip() if isinstance(raw_description, str) else ""
-        if not title:
-            raise LLMResponseError("The strong model returned an item with an empty title.")
-        if not description:
-            raise LLMResponseError("The strong model returned an item with an empty description.")
-        return GeneratedItemDraft(title=title, description=description, generator_model=self._model_name)
+        try:
+            return GeneratedItemDraft(
+                title=cast("str", raw_title),
+                description=cast("str", raw_description),
+                generator_model=self._model_name,
+            )
+        except GenerationValidationError as exc:
+            raise LLMResponseError(f"The strong model returned an invalid item: {exc}") from exc

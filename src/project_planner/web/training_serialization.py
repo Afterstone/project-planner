@@ -5,10 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from project_planner.training import (
-    DEFAULT_TOPICS,
-    MAX_SCORE,
-    MIN_SCORE,
-    GenerationValidationError,
+    ITEM_TYPE_DEFINITIONS,
     ItemType,
     RubricDimension,
     RubricVersion,
@@ -22,9 +19,12 @@ __all__ = [
     "RubricDimensionPayload",
     "StartGenerationRunRequest",
     "serialize_generated_item",
+    "serialize_item_types",
     "serialize_rubric_version",
     "serialize_run",
 ]
+
+_DEFAULT_SAMPLING_CONFIG = SamplingConfig()
 
 
 def serialize_rubric_version(version: RubricVersion) -> dict[str, object]:
@@ -61,6 +61,11 @@ def serialize_run(run: Run) -> dict[str, object]:
         "started_at": None if run.started_at is None else run.started_at.isoformat(),
         "completed_at": None if run.completed_at is None else run.completed_at.isoformat(),
     }
+
+
+def serialize_item_types() -> list[dict[str, str]]:
+    """Serialize available **Item Types** with their display labels."""
+    return [{"value": item_type.value, "label": ITEM_TYPE_DEFINITIONS[item_type].label} for item_type in ItemType]
 
 
 def serialize_generated_item(item: SyntheticProjectBoardItem) -> dict[str, object]:
@@ -103,21 +108,16 @@ class CreateRubricVersionRequest(BaseModel):
 class StartGenerationRunRequest(BaseModel):
     """Payload for configuring sampling and starting a generation **Run**."""
 
-    count: int = 5
-    item_type_mix: dict[str, int] = Field(default_factory=lambda: {item_type.value: 1 for item_type in ItemType})
-    topics: list[str] = Field(default_factory=lambda: list(DEFAULT_TOPICS))
-    min_score: int = MIN_SCORE
-    max_score: int = MAX_SCORE
+    count: int = _DEFAULT_SAMPLING_CONFIG.count
+    item_type_mix: dict[str, int] = Field(default_factory=lambda: {item_type.value: weight for item_type, weight in _DEFAULT_SAMPLING_CONFIG.item_type_mix})
+    topics: list[str] = Field(default_factory=lambda: list(_DEFAULT_SAMPLING_CONFIG.topics))
+    min_score: int = _DEFAULT_SAMPLING_CONFIG.score_range[0]
+    max_score: int = _DEFAULT_SAMPLING_CONFIG.score_range[1]
 
     def to_config(self) -> SamplingConfig:
         mix: list[tuple[ItemType, int]] = []
         for raw_type, weight in self.item_type_mix.items():
-            try:
-                item_type = ItemType(raw_type)
-            except ValueError as exc:
-                supported = ", ".join(member.value for member in ItemType)
-                raise GenerationValidationError(f"Unknown Item Type {raw_type!r}. Expected one of: {supported}.") from exc
-            mix.append((item_type, weight))
+            mix.append((ItemType.parse(raw_type), weight))
         return SamplingConfig(
             count=self.count,
             item_type_mix=tuple(mix),

@@ -78,13 +78,7 @@
           <form id="generation-form" class="generation-form">
             <fieldset class="item-type-mix">
               <legend>Item Type mix (relative weights)</legend>
-              <div class="mix-grid">
-                <label>User story <input id="mix-user_story" data-item-type="user_story" type="number" min="0" step="1" value="1" /></label>
-                <label>Bug <input id="mix-bug" data-item-type="bug" type="number" min="0" step="1" value="1" /></label>
-                <label>Incident <input id="mix-incident" data-item-type="incident" type="number" min="0" step="1" value="1" /></label>
-                <label>Change request <input id="mix-change_request" data-item-type="change_request" type="number" min="0" step="1" value="1" /></label>
-                <label>Issue <input id="mix-issue" data-item-type="issue" type="number" min="0" step="1" value="1" /></label>
-              </div>
+              <div id="item-type-mix" class="mix-grid"></div>
             </fieldset>
             <div class="form-grid">
               <label>Count <input id="generation-count" type="number" min="1" step="1" value="5" required /></label>

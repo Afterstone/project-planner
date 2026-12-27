@@ -26,6 +26,7 @@ from project_planner.training import (
     RubricVersion,
     RubricVersionNotFoundError,
     Run,
+    RunKind,
     RunNotFoundError,
     RunStatus,
     SamplingConfig,
@@ -70,7 +71,7 @@ def _run(  # noqa: PLR0913
     sampling_config = (config or SamplingConfig(count=total, item_type_mix=((ItemType.BUG, 1),), topics=("planning",))).to_metadata()
     return Run(
         id=run_id,
-        kind="generation",
+        kind=RunKind.GENERATION,
         status=status,
         total=total,
         completed=completed,
@@ -86,7 +87,7 @@ def _run(  # noqa: PLR0913
 def _serialized_run(run: Run) -> dict[str, object]:
     return {
         "id": run.id,
-        "kind": run.kind,
+        "kind": run.kind.value,
         "status": run.status.value,
         "total": run.total,
         "completed": run.completed,
@@ -333,6 +334,7 @@ def test_training_vertical_page_is_its_own_static_page_without_dashboard_state()
     assert "Rubric" in index.text
     assert "Generate / grade" in index.text
     assert "generation-form" in index.text
+    assert 'id="item-type-mix"' in index.text
     assert "./static/app.js" in index.text
     assert "project-planner.reviews" not in index.text
     assert script.status_code == 200
@@ -691,3 +693,18 @@ def test_generation_routes_reject_cross_site_event_stream_and_map_errors() -> No
     items_error = client.get("/api/generation/items")
     assert items_error.status_code == 502
     assert items_error.json()["error"]["code"] == "training_failed"
+
+
+def test_list_item_types_returns_labels_for_every_item_type() -> None:
+    response = _client(_FakeTrainingService()).get("/api/generation/item-types")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "item_types": [
+            {"value": "user_story", "label": "User story"},
+            {"value": "bug", "label": "Bug"},
+            {"value": "incident", "label": "Incident"},
+            {"value": "change_request", "label": "Change request"},
+            {"value": "issue", "label": "Issue"},
+        ]
+    }

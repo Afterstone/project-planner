@@ -13,7 +13,7 @@ from sqlalchemy.orm import Mapped, relationship, sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlmodel import Field, Relationship, Session, SQLModel
 
-from project_planner.training.models import Provenance, RunStatus, utc_now
+from project_planner.training.models import ItemType, Provenance, RunKind, RunStatus, utc_now
 
 __all__ = [
     "MIGRATIONS_DIR",
@@ -96,6 +96,20 @@ def _provenance_column_type() -> Enum:
     )
 
 
+def _item_type_values(enum_class: type[ItemType]) -> list[str]:
+    return [member.value for member in enum_class]
+
+
+def _item_type_column_type() -> Enum:
+    return Enum(
+        ItemType,
+        name="ck_project_board_items_item_type",
+        native_enum=False,
+        create_constraint=True,
+        values_callable=_item_type_values,
+    )
+
+
 def _run_status_values(enum_class: type[RunStatus]) -> list[str]:
     return [member.value for member in enum_class]
 
@@ -110,6 +124,20 @@ def _run_status_column_type() -> Enum:
     )
 
 
+def _run_kind_values(enum_class: type[RunKind]) -> list[str]:
+    return [member.value for member in enum_class]
+
+
+def _run_kind_column_type() -> Enum:
+    return Enum(
+        RunKind,
+        name="ck_runs_kind",
+        native_enum=False,
+        create_constraint=True,
+        values_callable=_run_kind_values,
+    )
+
+
 class RunRow(SQLModel, table=True):
     """Persisted background **Run** with status, progress, timestamps, and errors."""
 
@@ -121,7 +149,7 @@ class RunRow(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    kind: str = Field(default="generation", index=True)
+    kind: RunKind = Field(sa_column=Column(_run_kind_column_type(), nullable=False, index=True, default=RunKind.GENERATION))
     status: RunStatus = Field(sa_column=Column(_run_status_column_type(), nullable=False, index=True))
     total: int = Field(default=0)
     completed: int = Field(default=0)
@@ -139,7 +167,7 @@ class ProjectBoardItemRow(SQLModel, table=True):
     __tablename__ = "project_board_items"
 
     id: int | None = Field(default=None, primary_key=True)
-    item_type: str
+    item_type: ItemType = Field(sa_column=Column(_item_type_column_type(), nullable=False))
     title: str
     description: str = Field(default="")
     provenance: Provenance = Field(sa_column=Column(_provenance_column_type(), nullable=False, index=True))

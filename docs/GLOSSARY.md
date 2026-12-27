@@ -36,6 +36,10 @@ _Avoid_: slider, scorecard
 The rule that chooses the targets for generating **Synthetic Project Board Items**, such as a **Quality Profile**, **Item Type**, and topic.
 _Avoid_: generation strategy, generator
 
+**Item Writer**:
+The strong-model collaborator that writes one **Synthetic Project Board Item** for a generation target. The persisted **Provenance** metadata records its model name as the `generator_model`.
+_Avoid_: generator, item generator
+
 **Dataset**:
 The shared pool of graded **Training Examples** available for training and evaluation.
 _Avoid_: data store, corpus

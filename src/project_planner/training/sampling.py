@@ -15,6 +15,7 @@ from project_planner.training.models import (
     ItemType,
     QualityProfile,
     RubricVersion,
+    unpack_pair,
 )
 
 __all__ = [
@@ -27,7 +28,6 @@ __all__ = [
 
 DEFAULT_ITEM_TYPE_MIX: tuple[tuple[ItemType, int], ...] = tuple((item_type, 1) for item_type in ItemType)
 DEFAULT_TOPICS: tuple[str, ...] = ("General",)
-_PAIR_LENGTH = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,19 +56,8 @@ class SamplingConfig:
         normalized: list[tuple[ItemType, int]] = []
         seen: set[ItemType] = set()
         for entry in raw_mix:
-            if not isinstance(entry, tuple | list) or len(entry) != _PAIR_LENGTH:
-                raise GenerationValidationError("Item Type mix entries must be (Item Type, weight) pairs.")
-            raw_type, raw_weight = entry
-            if isinstance(raw_type, ItemType):
-                item_type = raw_type
-            elif isinstance(raw_type, str):
-                try:
-                    item_type = ItemType(raw_type)
-                except ValueError as exc:
-                    supported = ", ".join(member.value for member in ItemType)
-                    raise GenerationValidationError(f"Unknown Item Type {raw_type!r}. Expected one of: {supported}.") from exc
-            else:
-                raise GenerationValidationError("Item Type mix entries must use a valid Item Type.")
+            raw_type, raw_weight = unpack_pair(entry, message="Item Type mix entries must be (Item Type, weight) pairs.")
+            item_type = ItemType.parse(raw_type)
             if item_type in seen:
                 raise GenerationValidationError(f"Item Type {item_type.value!r} duplicates an earlier mix entry.")
             if isinstance(raw_weight, bool) or not isinstance(raw_weight, int) or raw_weight <= 0:
@@ -95,9 +84,7 @@ class SamplingConfig:
 
     @staticmethod
     def _validate_score_range(value: object) -> tuple[int, int]:
-        if not isinstance(value, tuple | list) or len(value) != _PAIR_LENGTH:
-            raise GenerationValidationError("Sampling score range must be a (minimum, maximum) pair.")
-        low, high = value
+        low, high = unpack_pair(value, message="Sampling score range must be a (minimum, maximum) pair.")
         if any(isinstance(endpoint, bool) or not isinstance(endpoint, int) for endpoint in (low, high)):
             raise GenerationValidationError("Sampling score range endpoints must be integers.")
         if not MIN_SCORE <= low <= MAX_SCORE or not MIN_SCORE <= high <= MAX_SCORE:

@@ -41,6 +41,7 @@ from project_planner.web.training_serialization import (
     CreateRubricVersionRequest,
     StartGenerationRunRequest,
     serialize_generated_item,
+    serialize_item_types,
     serialize_rubric_version,
     serialize_run,
 )
@@ -203,6 +204,11 @@ def _register_generation_routes(app: FastAPI, factory: ServiceFactory) -> None:
 
 
 def _register_generation_item_routes(app: FastAPI, factory: ServiceFactory) -> None:
+    @app.get("/api/generation/item-types", summary="List Item Types")
+    def list_item_types() -> dict[str, object]:
+        """Return every **Item Type** with its display label."""
+        return {"item_types": serialize_item_types()}
+
     @app.get("/api/generation/items", summary="List generated items")
     def list_generated_items(run_id: int | None = None) -> dict[str, object]:
         """List generated **Synthetic Project Board Items**, optionally for one **Run**."""

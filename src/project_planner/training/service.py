@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
@@ -28,7 +29,7 @@ from project_planner.training.errors import (
     RubricVersionNotFoundError,
     RunNotFoundError,
 )
-from project_planner.training.generation_model import GeneratedItemDraft, ItemGenerator
+from project_planner.training.generation_model import GeneratedItemDraft, ItemWriter
 from project_planner.training.models import (
     TERMINAL_RUN_STATUSES,
     GenerationTarget,
@@ -38,6 +39,7 @@ from project_planner.training.models import (
     RubricDimension,
     RubricVersion,
     Run,
+    RunKind,
     RunStatus,
     SyntheticProjectBoardItem,
     utc_now,
@@ -57,6 +59,31 @@ _RUN_ID = cast(Any, RunRow.id)
 _ITEM_ID = cast(Any, ProjectBoardItemRow.id)
 _ITEM_PROVENANCE = cast(Any, ProjectBoardItemRow.provenance)
 _ITEM_RUN_ID = cast(Any, ProjectBoardItemRow.run_id)
+_RUN_WAIT_POLL_SECONDS = 0.1
+
+
+@dataclass(frozen=True, slots=True)
+class _SamplingContext:
+    """Typed provenance metadata describing how one generation target was sampled."""
+
+    strategy: str
+    run_id: int
+    rubric_version_id: int
+    item_type: ItemType
+    topic: str
+    target_scores: dict[str, int]
+    aggregate_target: float
+
+    def to_metadata(self) -> dict[str, object]:
+        return {
+            "strategy": self.strategy,
+            "run_id": self.run_id,
+            "rubric_version_id": self.rubric_version_id,
+            "item_type": self.item_type.value,
+            "topic": self.topic,
+            "target_scores": dict(self.target_scores),
+            "aggregate_target": self.aggregate_target,
+        }
 
 
 def _persisted_id(row: RubricVersionRow | RunRow | ProjectBoardItemRow) -> int:
@@ -88,7 +115,7 @@ def _item_from_row(row: ProjectBoardItemRow) -> SyntheticProjectBoardItem:
         raise GenerationValidationError("Synthetic Project Board Item is missing its Rubric Version.")
     return SyntheticProjectBoardItem(
         id=_persisted_id(row),
-        item_type=ItemType(row.item_type),
+        item_type=row.item_type,
         title=row.title,
         description=row.description,
         rubric_version_id=row.rubric_version_id,
@@ -133,13 +160,13 @@ class TrainingService:
         *,
         database_url: str,
         rubric_deriver: RubricDeriver,
-        item_generator: ItemGenerator | None = None,
+        item_writer: ItemWriter | None = None,
         sampling_strategy: SamplingStrategy | None = None,
         rules_loader: Callable[[], JudgeRuleSet] = load_rule_set,
     ) -> None:
         self._database = TrainingDatabase(database_url)
         self._rubric_deriver = rubric_deriver
-        self._item_generator = item_generator
+        self._item_writer = item_writer
         self._sampling_strategy = sampling_strategy or StratifiedSamplingStrategy()
         self._rules_loader = rules_loader
         self._run_condition = threading.Condition()
@@ -202,16 +229,16 @@ class TrainingService:
         rubric = self.get_active_rubric_version()
         if rubric is None:
             raise GenerationValidationError("No active Rubric Version. Derive or activate one before starting a generation Run.")
-        generator = self._item_generator
-        if generator is None:
-            raise GenerationValidationError("Generation requires a configured strong Item Generator.")
+        writer = self._item_writer
+        if writer is None:
+            raise GenerationValidationError("Generation requires a configured strong Item Writer.")
         targets = self._sampling_strategy.sample(rubric=rubric, config=config)
         if not targets:
             raise GenerationValidationError("The Sampling Strategy returned no generation targets.")
         self._validate_targets(targets, rubric)
         with self._database.session() as session:
             row = RunRow(
-                kind="generation",
+                kind=RunKind.GENERATION,
                 status=RunStatus.PENDING,
                 total=len(targets),
                 completed=0,
@@ -225,7 +252,7 @@ class TrainingService:
             run = _run_from_row(row)
         worker = threading.Thread(
             target=self._execute_generation,
-            args=(run.id, rubric, targets, generator),
+            args=(run.id, rubric, targets, writer),
             name=f"training-generation-run-{run.id}",
             daemon=True,
         )
@@ -262,8 +289,7 @@ class TrainingService:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"Timed out waiting for Run {run_id} to finish.")
-            with self._run_condition:
-                self._run_condition.wait(timeout=min(remaining, 0.1))
+            self._wait_for_run_update(timeout=min(remaining, _RUN_WAIT_POLL_SECONDS))
 
     def iter_run_events(self, run_id: int) -> Iterator[Run]:
         """Yield persisted **Run** snapshots as progress changes until it is terminal."""
@@ -276,21 +302,24 @@ class TrainingService:
                 last = run
             if run.status in TERMINAL_RUN_STATUSES:
                 return
-            with self._run_condition:
-                self._run_condition.wait(timeout=0.1)
+            self._wait_for_run_update(timeout=_RUN_WAIT_POLL_SECONDS)
+
+    def _wait_for_run_update(self, *, timeout: float) -> None:
+        with self._run_condition:
+            self._run_condition.wait(timeout=timeout)
 
     def _execute_generation(
         self,
         run_id: int,
         rubric: RubricVersion,
         targets: Sequence[GenerationTarget],
-        generator: ItemGenerator,
+        writer: ItemWriter,
     ) -> None:
         try:
             self._update_run(run_id, status=RunStatus.RUNNING, started_at=utc_now())
             self._notify_run_change()
             for target in targets:
-                draft = generator.generate(target=target, rubric=rubric)
+                draft = writer.write(target=target, rubric=rubric)
                 self._persist_generated_item(run_id, rubric, target, draft)
                 self._notify_run_change()
             self._update_run(run_id, status=RunStatus.COMPLETED, completed_at=utc_now())
@@ -311,20 +340,20 @@ class TrainingService:
         draft: GeneratedItemDraft,
     ) -> None:
         profile = target.quality_profile
-        sampling_context: dict[str, Any] = {
-            "strategy": self._sampling_strategy.name,
-            "run_id": run_id,
-            "rubric_version_id": rubric.id,
-            "item_type": target.item_type.value,
-            "topic": target.topic,
-            "target_scores": profile.target_scores,
-            "aggregate_target": profile.aggregate_target,
-        }
+        sampling_context = _SamplingContext(
+            strategy=self._sampling_strategy.name,
+            run_id=run_id,
+            rubric_version_id=rubric.id,
+            item_type=target.item_type,
+            topic=target.topic,
+            target_scores=profile.target_scores,
+            aggregate_target=profile.aggregate_target,
+        ).to_metadata()
         with self._database.session() as session:
             run_row = self._require_run(session, run_id)
             session.add(
                 ProjectBoardItemRow(
-                    item_type=target.item_type.value,
+                    item_type=target.item_type,
                     title=draft.title,
                     description=draft.description,
                     provenance=Provenance.SYNTHETIC,
@@ -350,7 +379,7 @@ class TrainingService:
         error: str | None = None,
         started_at: datetime | None = None,
         completed_at: datetime | None = None,
-    ) -> Run:
+    ) -> None:
         with self._database.session() as session:
             row = self._require_run(session, run_id)
             row.status = status
@@ -361,7 +390,6 @@ class TrainingService:
             if completed_at is not None:
                 row.completed_at = completed_at
             session.commit()
-            return _run_from_row(row)
 
     def _notify_run_change(self) -> None:
         with self._run_condition:

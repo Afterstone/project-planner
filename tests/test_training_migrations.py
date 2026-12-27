@@ -12,7 +12,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import Enum, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
-from project_planner.training import Provenance, RunStatus, TrainingDatabase, upgrade_database
+from project_planner.training import ItemType, Provenance, RunKind, RunStatus, TrainingDatabase, upgrade_database
 from project_planner.training.db import ProjectBoardItemRow, RubricDimensionRow, RubricVersionRow, RunRow, alembic_config
 
 
@@ -86,6 +86,25 @@ def test_provenance_column_type_uses_provenance_enum_values_and_check_constraint
     assert column_type.create_constraint is True
 
 
+def test_item_type_and_run_kind_columns_use_enum_values_and_check_constraints() -> None:
+    item_type_column = ProjectBoardItemRow.__table__.c.item_type.type
+    run_kind_column = RunRow.__table__.c.kind.type
+
+    assert isinstance(item_type_column, Enum)
+    assert item_type_column.enum_class is ItemType
+    assert item_type_column.enums == ["user_story", "bug", "incident", "change_request", "issue"]
+    assert item_type_column.name == "ck_project_board_items_item_type"
+    assert item_type_column.native_enum is False
+    assert item_type_column.create_constraint is True
+
+    assert isinstance(run_kind_column, Enum)
+    assert run_kind_column.enum_class is RunKind
+    assert run_kind_column.enums == ["generation"]
+    assert run_kind_column.name == "ck_runs_kind"
+    assert run_kind_column.native_enum is False
+    assert run_kind_column.create_constraint is True
+
+
 def test_project_board_items_schema_supports_real_and_synthetic_provenance(tmp_path: Path) -> None:
     url = _url(tmp_path)
     upgrade_database(url)
@@ -157,6 +176,81 @@ def test_provenance_persists_stored_enum_values_and_enforces_check_constraint(tm
         assert "CHECK (provenance IN ('real', 'synthetic'))" in table_sql
 
 
+def test_item_type_persists_stored_enum_values_and_enforces_check_constraint(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url)
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        session.add(
+            ProjectBoardItemRow(
+                item_type=ItemType.USER_STORY,
+                title="Story",
+                description="As a user, I want x so that y.",
+                provenance=Provenance.SYNTHETIC,
+                provenance_metadata={},
+            )
+        )
+        session.commit()
+
+        with database.engine.connect() as connection:
+            stored_values = connection.execute(text("SELECT item_type FROM project_board_items")).scalars().all()
+            table_sql = connection.execute(text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'project_board_items'")).scalar_one()
+        assert stored_values == ["user_story"]
+        assert "CHECK (item_type IN ('user_story', 'bug', 'incident', 'change_request', 'issue'))" in table_sql
+
+        session.add(
+            ProjectBoardItemRow(
+                item_type="epic",
+                title="Bad",
+                description="",
+                provenance=Provenance.SYNTHETIC,
+                provenance_metadata={},
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+
+def test_run_kind_persists_stored_enum_value_and_enforces_check_constraint(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url)
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        version = RubricVersionRow(version_number=1, is_active=True)
+        session.add(version)
+        session.flush()
+        session.add(
+            RunRow(
+                kind=RunKind.GENERATION,
+                status=RunStatus.PENDING,
+                total=1,
+                completed=0,
+                rubric_version_id=version.id or 0,
+                sampling_config={},
+            )
+        )
+        session.commit()
+
+        with database.engine.connect() as connection:
+            stored_values = connection.execute(text("SELECT kind FROM runs")).scalars().all()
+            table_sql = connection.execute(text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runs'")).scalar_one()
+        assert stored_values == ["generation"]
+        assert "CHECK (kind IN ('generation'))" in table_sql
+
+        session.add(
+            RunRow(
+                kind="grading",
+                status=RunStatus.PENDING,
+                total=1,
+                completed=0,
+                rubric_version_id=version.id or 0,
+                sampling_config={},
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+
 def test_create_engine_enforces_sqlite_foreign_keys_at_runtime(tmp_path: Path) -> None:
     url = _url(tmp_path)
     upgrade_database(url)
@@ -206,7 +300,7 @@ def test_runs_schema_persists_status_progress_timestamps_and_errors_with_checks(
         session.add(version)
         session.flush()
         run = RunRow(
-            kind="generation",
+            kind=RunKind.GENERATION,
             status=RunStatus.RUNNING,
             total=3,
             completed=1,
@@ -240,11 +334,11 @@ def test_runs_schema_persists_status_progress_timestamps_and_errors_with_checks(
         )
         session.commit()
 
-        session.add(RunRow(kind="generation", status=RunStatus.FAILED, total=2, completed=3, rubric_version_id=version.id or 0, sampling_config={}))
+        session.add(RunRow(kind=RunKind.GENERATION, status=RunStatus.FAILED, total=2, completed=3, rubric_version_id=version.id or 0, sampling_config={}))
         with pytest.raises(IntegrityError):
             session.commit()
         session.rollback()
-        session.add(RunRow(kind="generation", status="other", total=2, completed=0, rubric_version_id=version.id or 0, sampling_config={}))
+        session.add(RunRow(kind=RunKind.GENERATION, status="other", total=2, completed=0, rubric_version_id=version.id or 0, sampling_config={}))
         with pytest.raises(IntegrityError):
             session.commit()
         session.rollback()
@@ -289,8 +383,37 @@ def test_generation_migration_preserves_existing_project_board_items_and_rubric_
     with TrainingDatabase(url, migrate=False) as database, database.session() as session:
         item = session.scalars(select(ProjectBoardItemRow)).one()
         assert item.title == "Existing item"
+        assert item.item_type is ItemType.ISSUE
         assert item.provenance is Provenance.REAL
         assert item.run_id is None
         assert item.target_scores is None
         assert item.target_aggregate is None
         assert session.scalars(select(RubricVersionRow)).one().version_number == 1
+
+
+def test_enum_migration_preserves_existing_generation_runs(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url, revision="0002_generation_runs")
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        created_at = datetime(2026, 12, 26, tzinfo=UTC).isoformat()
+        session.execute(
+            text("INSERT INTO rubric_versions (version_number, is_active, created_at) VALUES (1, 1, :created_at)"),
+            {"created_at": created_at},
+        )
+        session.execute(
+            text(
+                "INSERT INTO runs (kind, status, total, completed, rubric_version_id, sampling_config, created_at) "
+                "VALUES ('generation', 'completed', 2, 2, 1, '{}', :created_at)"
+            ),
+            {"created_at": created_at},
+        )
+        session.commit()
+
+    upgrade_database(url)
+
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        run = session.scalars(select(RunRow)).one()
+        assert run.kind is RunKind.GENERATION
+        assert run.status is RunStatus.COMPLETED
+        assert run.total == 2
+        assert run.completed == 2
