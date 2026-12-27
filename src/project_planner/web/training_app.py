@@ -19,6 +19,7 @@ from project_planner.config import Settings, get_settings
 from project_planner.training import (
     GenerationValidationError,
     NoActiveRubricVersionError,
+    Provenance,
     RubricValidationError,
     RubricVersionNotFoundError,
     Run,
@@ -229,7 +230,7 @@ def _register_generation_routes(app: FastAPI, factory: ServiceFactory) -> None:
         def load() -> dict[str, object]:
             service = factory()
             runs = service.list_generation_runs()
-            items = service.list_project_board_items()
+            items = service.list_project_board_items(provenance=Provenance.SYNTHETIC)
             return {
                 "runs": [serialize_run(run) for run in runs],
                 "items": [serialize_project_board_item(item) for item in items],
@@ -250,12 +251,12 @@ def _register_generation_routes(app: FastAPI, factory: ServiceFactory) -> None:
 
     @app.get("/api/generation/runs/{run_id}", summary="Get generation Run")
     def read_generation_run(run_id: int) -> dict[str, object]:
-        """Return one persisted generation **Run** and its generated items."""
+        """Return one persisted generation **Run** and its **Synthetic Project Board Items**."""
 
         def load() -> dict[str, object]:
             service = factory()
             generation_run = service.get_generation_run(run_id)
-            items = service.list_project_board_items(run_id=run_id)
+            items = service.list_project_board_items(run_id=run_id, provenance=Provenance.SYNTHETIC)
             return {
                 "run": serialize_run(generation_run),
                 "items": [serialize_project_board_item(item) for item in items],

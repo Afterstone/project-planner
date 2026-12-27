@@ -453,7 +453,7 @@ textarea {
   margin-top: 0.9rem;
 }
 
-.generated-item {
+.synthetic-item {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 0.9rem 1rem;
@@ -461,17 +461,17 @@ textarea {
   gap: 0.5rem;
 }
 
-.generated-item h3 {
+.synthetic-item h3 {
   margin: 0;
   font-size: 1rem;
 }
 
-.generated-description {
+.synthetic-description {
   margin: 0;
   white-space: pre-wrap;
 }
 
-.generated-meta {
+.synthetic-meta {
   font-size: 0.85rem;
 }
 

@@ -442,7 +442,7 @@ The **Generate/grade** view lets you:
 - Start a background generation **Run** with the strong-role model (`LLM_STRONG_*`), watch
   its status and progress stream over Server-Sent Events, and see readable persisted errors
   when a **Run** fails.
-- Inspect persisted **Run** history and generated **Synthetic Project Board Items** after a
+- Inspect persisted **Run** history and **Synthetic Project Board Items** after a
   page reload, including target per-dimension scores, aggregate target, **Item Type**,
   **Rubric Version**, generator model, and sampling context in **Provenance** metadata.
 
@@ -470,7 +470,7 @@ Training API endpoints (mounted under `/training`):
 | `GET /training/api/triage` | Persisted **Triage** history |
 | `POST /training/api/triage` | Evaluate a **Project Board Item** against the active **Rubric Version** and persist the **Triage** |
 | `GET /training/api/triage/{id}` | Retrieve one persisted **Triage** result |
-| `GET /training/api/generation` | Persisted generation **Runs** and generated **Synthetic Project Board Items** |
+| `GET /training/api/generation` | Persisted generation **Runs** and **Synthetic Project Board Items** |
 | `POST /training/api/generation/runs` | Configure sampling and start a background generation **Run** |
-| `GET /training/api/generation/runs/{id}` | Retrieve a persisted generation **Run** and its generated items |
+| `GET /training/api/generation/runs/{id}` | Retrieve a persisted generation **Run** and its **Synthetic Project Board Items** |
 | `GET /training/api/generation/runs/{id}/stream` | Server-Sent Events stream of generation **Run** progress (`progress`, `done`, `failed`) |

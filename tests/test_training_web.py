@@ -208,6 +208,7 @@ class _FakeTrainingService:
         self.stream_error: Exception | None = None
         self.stream_calls: list[int] = []
         self.list_items_run_ids: list[int | None] = []
+        self.list_items_provenances: list[Provenance | None] = []
 
     def _active(self) -> RubricVersion | None:
         return next((version for version in self.versions if version.is_active), None)
@@ -306,11 +307,14 @@ class _FakeTrainingService:
             raise RunNotFoundError(f"Run {run_id} does not exist.")
         return run
 
-    def list_project_board_items(self, *, run_id: int | None = None) -> tuple[ProjectBoardItem, ...]:
+    def list_project_board_items(self, *, run_id: int | None = None, provenance: Provenance | None = None) -> tuple[ProjectBoardItem, ...]:
         self.list_items_run_ids.append(run_id)
+        self.list_items_provenances.append(provenance)
         if self.list_items_error is not None:
             raise self.list_items_error
-        return tuple(item for item in self.items if run_id is None or item.generation_run_id == run_id)
+        return tuple(
+            item for item in self.items if (run_id is None or item.generation_run_id == run_id) and (provenance is None or item.provenance == provenance)
+        )
 
     def stream_generation_run(self, run_id: int) -> Iterator[Run]:
         self.stream_calls.append(run_id)
@@ -718,10 +722,14 @@ def test_training_page_includes_generate_view_and_script_uses_generation_api() -
 
     assert index.status_code == 200
     assert "Generate" in index.text
+    assert "Synthetic Project Board Items" in index.text
+    assert "Generated items" not in index.text
     assert "sampling-count" in index.text or "generate-view" in index.text
     assert script.status_code == 200
     assert "api/generation" in script.text
     assert "EventSource" in script.text
+    assert "generated-item" not in script.text
+    assert "visibleGenerationItems" in script.text
 
 
 def test_get_generation_returns_persisted_runs_and_items() -> None:
@@ -739,6 +747,7 @@ def test_get_generation_returns_persisted_runs_and_items() -> None:
         "runs": [_serialized_run(first), _serialized_run(second)],
         "items": [_serialized_item(item)],
     }
+    assert service.list_items_provenances == [Provenance.SYNTHETIC]
 
 
 def test_post_generation_runs_configures_sampling_and_starts_run() -> None:
@@ -808,6 +817,7 @@ def test_get_generation_run_returns_run_and_its_items() -> None:
     assert response.json() == {"run": _serialized_run(run), "items": [_serialized_item(item)]}
     assert service.get_generation_calls == [3]
     assert service.list_items_run_ids == [3]
+    assert service.list_items_provenances == [Provenance.SYNTHETIC]
 
 
 def test_generation_stream_emits_progress_until_done() -> None:

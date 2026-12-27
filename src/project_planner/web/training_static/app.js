@@ -605,6 +605,10 @@ function runStatusLabel(status) {
   return label ? label.charAt(0).toUpperCase() + label.slice(1) : label;
 }
 
+function isActiveRunStatus(status) {
+  return status === "pending" || status === "running";
+}
+
 function renderGenerationRun() {
   if (!els.generationRun) return;
   const run = state.generationRuns.find((candidate) => candidate.id === state.currentRunId);
@@ -680,7 +684,8 @@ function renderRunHistory() {
       state.currentRunId = run.id;
       renderGenerationRun();
       renderRunHistory();
-      if (run.status === "pending" || run.status === "running") attachRunStream(run.id);
+      renderGenerationItems();
+      if (isActiveRunStatus(run.status)) attachRunStream(run.id);
     });
     actions.append(view);
 
@@ -689,18 +694,24 @@ function renderRunHistory() {
   }
 }
 
+function visibleGenerationItems() {
+  const items = state.generationItems || [];
+  if (state.currentRunId === null) return items;
+  return items.filter((item) => item.generation_run_id === state.currentRunId);
+}
+
 function renderGenerationItems() {
   if (!els.generationItems) return;
   els.generationItems.replaceChildren();
-  const items = state.generationItems || [];
+  const items = visibleGenerationItems();
   applyBadge(els.itemCountBadge, `${items.length} item${items.length === 1 ? "" : "s"}`);
   if (items.length === 0) {
-    els.generationItems.append(mutedMessage("No generated items yet."));
+    els.generationItems.append(mutedMessage("No Synthetic Project Board Items yet."));
     return;
   }
   for (const item of [...items].reverse()) {
     const card = document.createElement("article");
-    card.className = "generated-item";
+    card.className = "synthetic-item";
 
     const head = document.createElement("div");
     head.className = "dimension-head";
@@ -709,7 +720,7 @@ function renderGenerationItems() {
     head.append(title, createBadge(itemTypeTitle(item.item_type)));
 
     const description = document.createElement("p");
-    description.className = "generated-description";
+    description.className = "synthetic-description";
     description.textContent = item.description;
 
     const profile = item.target_quality_profile;
@@ -725,7 +736,7 @@ function renderGenerationItems() {
     const meta = mutedMessage(
       `Target Quality Profile: ${profileParts} · Aggregate target: ${aggregate} · Rubric Version #${item.rubric_version_id} · Provenance: ${item.provenance} · Generator: ${metadata.generator_model || "unknown"} · Strategy: ${context.strategy || "unknown"} · Topic: ${target.topic || "—"} · Run #${item.generation_run_id}`,
     );
-    meta.classList.add("generated-meta");
+    meta.classList.add("synthetic-meta");
 
     const badges = document.createElement("div");
     badges.className = "triage-badges";
@@ -797,7 +808,7 @@ async function loadGeneration(options = {}) {
   renderRunHistory();
   renderGenerationItems();
   const run = state.generationRuns.find((candidate) => candidate.id === state.currentRunId);
-  if (resumeStream && run && (run.status === "pending" || run.status === "running")) {
+  if (resumeStream && run && isActiveRunStatus(run.status)) {
     attachRunStream(run.id);
   }
 }

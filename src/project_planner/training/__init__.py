@@ -13,9 +13,9 @@ from project_planner.training.errors import (
     TriageValidationError,
 )
 from project_planner.training.generator import (
-    GeneratedItemContent,
     GenerationRequest,
     LLMSyntheticItemGenerator,
+    SyntheticItemContent,
     SyntheticItemGenerationSignature,
     SyntheticItemGenerator,
 )
@@ -23,6 +23,7 @@ from project_planner.training.models import (
     ANCHOR_COUNT,
     BASELINE_TRIAGER_ARTIFACT,
     EXPECTED_WRITING_FORMS,
+    GENERATION_RUN_KIND,
     MAX_SCORE,
     MIN_SCORE,
     ProjectBoardItem,
@@ -45,7 +46,6 @@ from project_planner.training.rubric_model import (
     RubricDiscoverySignature,
 )
 from project_planner.training.sampling import (
-    ITEM_TYPES,
     GenerationTarget,
     SamplingConfig,
     SamplingStrategy,
@@ -66,7 +66,7 @@ __all__ = [
     "ANCHOR_COUNT",
     "BASELINE_TRIAGER_ARTIFACT",
     "EXPECTED_WRITING_FORMS",
-    "ITEM_TYPES",
+    "GENERATION_RUN_KIND",
     "MAX_SCORE",
     "MIN_SCORE",
     "BaselineTriager",
@@ -74,7 +74,6 @@ __all__ = [
     "DimensionPredictorFactory",
     "FormatAdherencePredictor",
     "FormatAdherenceSignature",
-    "GeneratedItemContent",
     "GenerationRequest",
     "GenerationTarget",
     "GenerationValidationError",
@@ -96,6 +95,7 @@ __all__ = [
     "SamplingConfig",
     "SamplingStrategy",
     "StratifiedSamplingStrategy",
+    "SyntheticItemContent",
     "SyntheticItemGenerationSignature",
     "SyntheticItemGenerator",
     "TrainingAssembly",

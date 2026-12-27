@@ -19,6 +19,7 @@ from project_planner.training import (
     LLMSyntheticItemGenerator,
     QualityProfile,
     RubricVersion,
+    SyntheticItemContent,
     SyntheticItemGenerationSignature,
 )
 
@@ -185,10 +186,8 @@ def test_llm_generator_surfaces_config_error_before_calling_model() -> None:
     assert calls == []
 
 
-def test_generated_item_content_rejects_blank_fields() -> None:
-    from project_planner.training import GeneratedItemContent
-
+def test_synthetic_item_content_rejects_blank_fields() -> None:
     with pytest.raises(GenerationValidationError, match="title must not be empty"):
-        GeneratedItemContent(title=" ", description="Body")
+        SyntheticItemContent(title=" ", description="Body")
     with pytest.raises(GenerationValidationError, match="description must not be empty"):
-        GeneratedItemContent(title="Title", description=" ")
+        SyntheticItemContent(title="Title", description=" ")

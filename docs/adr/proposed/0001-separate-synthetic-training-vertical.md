@@ -14,7 +14,7 @@ The project currently reviews and refines **Real Project Board Items** using one
 
 - Keep the existing review and refinement workflows and dashboard focused and behaviorally unchanged.
 - Provide visual feedback through a web interface early, while keeping a backend service interface reusable for a future CLI.
-- Keep generated items, grades, triages, runs, experiments, and artifacts queryable and relatable.
+- Keep **Synthetic Project Board Items**, grades, triages, runs, experiments, and artifacts queryable and relatable.
 - Anticipate both real and synthetic **Provenance** in the storage model.
 - Ship without introducing external infrastructure or splitting data across multiple stores.
 
@@ -31,7 +31,7 @@ Chosen option: "Separate vertical with SQLite persistence", because it isolates 
 ### Consequences
 
 - Good, because the existing CLI and dashboard behavior remains unchanged and the vertical can evolve independently.
-- Good, because SQLite keeps generated items, grades, triages, runs, experiments, and serialized **Triager** artifacts in one place with migrations.
+- Good, because SQLite keeps **Synthetic Project Board Items**, grades, triages, runs, experiments, and serialized **Triager** artifacts in one place with migrations.
 - Good, because the service interface remains the contract a later CLI can wrap.
 - Bad, because the vertical must add its own web sub-app plumbing (route namespace, static page, error handling, run progress streaming), even where shared HTTP conventions are reused.
 - Bad, because storing all records and serialized artifacts in SQLite may need revisiting if data volume grows substantially.
@@ -53,7 +53,7 @@ Chosen option: "Separate vertical with SQLite persistence", because it isolates 
 ### Separate vertical with files on disk
 
 - Good, because files are simple, portable, and easy to inspect or diff.
-- Bad, because querying and relating generated items, grades, triages, runs, and experiments becomes cumbersome.
+- Bad, because querying and relating **Synthetic Project Board Items**, grades, triages, runs, and experiments becomes cumbersome.
 - Bad, because data would be split across files and relational storage as the vertical grows.
 
 ## More Information

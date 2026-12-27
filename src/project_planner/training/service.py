@@ -31,9 +31,10 @@ from project_planner.training.errors import (
     RunNotFoundError,
     TriageResultNotFoundError,
 )
-from project_planner.training.generator import GeneratedItemContent, GenerationRequest, SyntheticItemGenerator
+from project_planner.training.generator import GenerationRequest, SyntheticItemContent, SyntheticItemGenerator
 from project_planner.training.models import (
     BASELINE_TRIAGER_ARTIFACT,
+    GENERATION_RUN_KIND,
     ProjectBoardItem,
     Provenance,
     QualityProfile,
@@ -65,6 +66,7 @@ _TRIAGE_DIMENSIONS = cast(Any, TriageResultRow.dimensions)
 _RUN_ID = cast(Any, RunRow.id)
 _ITEM_ID = cast(Any, ProjectBoardItemRow.id)
 _ITEM_RUN_ID = cast(Any, ProjectBoardItemRow.generation_run_id)
+_ITEM_PROVENANCE = cast(Any, ProjectBoardItemRow.provenance)
 
 
 def _persisted_id(row_id: int | None, *, label: str) -> int:
@@ -142,6 +144,13 @@ def _readable_run_error(exc: Exception) -> str:
     return message or f"{type(exc).__name__}: generation failed."
 
 
+def _require_run(session: Session, run_id: int) -> RunRow:
+    row = session.scalars(select(RunRow).where(_RUN_ID == run_id)).first()
+    if row is None:
+        raise RunNotFoundError(f"Run {run_id} does not exist.")
+    return row
+
+
 class _UnconfiguredTriager:
     """Triager used when a direct service caller does not inject the configured role."""
 
@@ -156,7 +165,7 @@ class _UnconfiguredGenerator:
 
     model_name = "<unset>"
 
-    def generate(self, request: GenerationRequest) -> GeneratedItemContent:
+    def generate(self, request: GenerationRequest) -> SyntheticItemContent:
         raise LLMConfigError(
             "Strong LLM role: LLM_STRONG_MODEL is not set. Build the training service through TrainingAssembly with the strong role configured."
         )
@@ -275,7 +284,7 @@ class TrainingService:
             raise GenerationValidationError(f"Sampling Strategy returned {len(targets)} targets for a requested count of {config.count}.")
         with self._database.session() as session:
             row = RunRow(
-                kind="generation",
+                kind=GENERATION_RUN_KIND,
                 status=RunStatus.PENDING,
                 total=len(targets),
                 completed=0,
@@ -300,10 +309,7 @@ class TrainingService:
     def get_generation_run(self, run_id: int) -> Run:
         """Return one persisted **Run** by id."""
         with self._database.session() as session:
-            row = session.scalars(select(RunRow).where(_RUN_ID == run_id)).first()
-            if row is None:
-                raise RunNotFoundError(f"Run {run_id} does not exist.")
-            return _run_from_row(row)
+            return _run_from_row(_require_run(session, run_id))
 
     def list_generation_runs(self) -> tuple[Run, ...]:
         """Return every persisted **Run** ordered from oldest to newest."""
@@ -311,12 +317,19 @@ class TrainingService:
             rows = session.scalars(select(RunRow).order_by(_RUN_ID)).all()
             return tuple(_run_from_row(row) for row in rows)
 
-    def list_project_board_items(self, *, run_id: int | None = None) -> tuple[ProjectBoardItem, ...]:
-        """Return persisted **Project Board Items**, optionally filtered to one **Run**."""
+    def list_project_board_items(
+        self,
+        *,
+        run_id: int | None = None,
+        provenance: Provenance | None = None,
+    ) -> tuple[ProjectBoardItem, ...]:
+        """Return persisted **Project Board Items**, optionally filtered by **Run** or **Provenance**."""
         with self._database.session() as session:
             statement = select(ProjectBoardItemRow).order_by(_ITEM_ID)
             if run_id is not None:
                 statement = statement.where(_ITEM_RUN_ID == run_id)
+            if provenance is not None:
+                statement = statement.where(_ITEM_PROVENANCE == provenance)
             rows = session.scalars(statement).all()
             return tuple(_item_from_row(row) for row in rows)
 
@@ -358,39 +371,29 @@ class TrainingService:
             self._mark_run_running(run_id)
             for target in targets:
                 request = GenerationRequest(rubric_version=rubric_version, target=target)
-                content = self._validated_generated_content(self._generator.generate(request))
-                self._persist_generated_item(
-                    run_id=run_id,
-                    rubric_version_id=rubric_version.id,
-                    target=target,
-                    content=content,
-                    config=config,
-                )
+                content = self._validated_synthetic_content(self._generator.generate(request))
+                self._persist_synthetic_item(run_id=run_id, request=request, content=content, config=config)
         except Exception as exc:
             self._fail_run(run_id, _readable_run_error(exc))
         else:
             self._complete_run(run_id)
 
     @staticmethod
-    def _validated_generated_content(content: object) -> GeneratedItemContent:
-        if not isinstance(content, GeneratedItemContent):
-            raise LLMResponseError(f"The strong generation model returned an invalid item: {type(content).__name__}.")
+    def _validated_synthetic_content(content: object) -> SyntheticItemContent:
+        if not isinstance(content, SyntheticItemContent):
+            raise LLMResponseError(f"The strong generation model returned an invalid Synthetic Project Board Item: {type(content).__name__}.")
         return content
 
     def _mark_run_running(self, run_id: int) -> None:
         with self._database.session() as session:
-            row = session.scalars(select(RunRow).where(_RUN_ID == run_id)).first()
-            if row is None:
-                raise RunNotFoundError(f"Run {run_id} does not exist.")
+            row = _require_run(session, run_id)
             row.status = RunStatus.RUNNING
             row.started_at = utc_now()
             session.commit()
 
     def _complete_run(self, run_id: int) -> None:
         with self._database.session() as session:
-            row = session.scalars(select(RunRow).where(_RUN_ID == run_id)).first()
-            if row is None:
-                raise RunNotFoundError(f"Run {run_id} does not exist.")
+            row = _require_run(session, run_id)
             row.status = RunStatus.COMPLETED
             row.completed = row.total
             row.error = None
@@ -407,15 +410,15 @@ class TrainingService:
             row.finished_at = utc_now()
             session.commit()
 
-    def _persist_generated_item(
+    def _persist_synthetic_item(
         self,
         *,
         run_id: int,
-        rubric_version_id: int,
-        target: GenerationTarget,
-        content: GeneratedItemContent,
+        request: GenerationRequest,
+        content: SyntheticItemContent,
         config: SamplingConfig,
     ) -> None:
+        target = request.target
         strategy_name = getattr(self._sampling_strategy, "name", type(self._sampling_strategy).__name__)
         sampling_context: dict[str, Any] = {
             "strategy": strategy_name,
@@ -424,10 +427,7 @@ class TrainingService:
             "target": {
                 "item_type": target.item_type,
                 "topic": target.topic,
-                "quality_profile": {
-                    "targets": dict(target.quality_profile.targets),
-                    "aggregate_target": target.quality_profile.aggregate_target,
-                },
+                "quality_profile": target.quality_profile.to_dict(),
             },
         }
         metadata: dict[str, Any] = {
@@ -435,9 +435,7 @@ class TrainingService:
             "sampling_context": sampling_context,
         }
         with self._database.session() as session:
-            run_row = session.scalars(select(RunRow).where(_RUN_ID == run_id)).first()
-            if run_row is None:
-                raise RunNotFoundError(f"Run {run_id} does not exist.")
+            run_row = _require_run(session, run_id)
             session.add(
                 ProjectBoardItemRow(
                     item_type=target.item_type,
@@ -445,7 +443,7 @@ class TrainingService:
                     description=content.description,
                     provenance=Provenance.SYNTHETIC,
                     provenance_metadata=metadata,
-                    rubric_version_id=rubric_version_id,
+                    rubric_version_id=request.rubric_version.id,
                     target_scores=dict(target.quality_profile.targets),
                     target_aggregate_score=target.quality_profile.aggregate_target,
                     generation_run_id=run_id,

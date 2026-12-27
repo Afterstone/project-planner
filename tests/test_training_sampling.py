@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import UTC, datetime
 
 import pytest
@@ -144,3 +145,43 @@ def test_stratified_sampling_uses_largest_remainder_for_item_type_mix() -> None:
     targets = StratifiedSamplingStrategy().sample(_rubric_version(), config)
 
     assert [target.item_type for target in targets] == ["user_story"] * 3 + ["bug"] * 2
+
+
+def test_stratified_sampling_covers_every_quality_profile_and_item_type_cell_when_count_permits() -> None:
+    low = QualityProfile(targets={"Clarity": 3, "Scope": 4})
+    high = QualityProfile(targets={"Clarity": 8, "Scope": 9})
+    config = SamplingConfig(
+        count=12,
+        item_types={"user_story": 1, "bug": 1, "incident": 1},
+        topics=("onboarding", "billing"),
+        quality_profiles=(low, high),
+    )
+
+    targets = StratifiedSamplingStrategy().sample(_rubric_version(), config)
+
+    counts = Counter((tuple(target.quality_profile.targets.items()), target.item_type) for target in targets)
+    expected_cells = {(tuple(profile.targets.items()), item_type) for profile in (low, high) for item_type in ("user_story", "bug", "incident")}
+    assert set(counts) == expected_cells
+    assert set(counts.values()) == {2}
+    assert len(targets) == config.count
+
+
+def test_stratified_sampling_balances_quality_profiles_across_uneven_item_type_mix() -> None:
+    profiles = (
+        QualityProfile(targets={"Clarity": 3, "Scope": 4}),
+        QualityProfile(targets={"Clarity": 5, "Scope": 6}),
+        QualityProfile(targets={"Clarity": 8, "Scope": 9}),
+    )
+    config = SamplingConfig(
+        count=9,
+        item_types={"user_story": 2, "bug": 1},
+        topics=("onboarding",),
+        quality_profiles=profiles,
+    )
+
+    targets = StratifiedSamplingStrategy().sample(_rubric_version(), config)
+
+    counts = Counter((tuple(target.quality_profile.targets.items()), target.item_type) for target in targets)
+    assert set(counts) == {(tuple(profile.targets.items()), item_type) for profile in profiles for item_type in ("user_story", "bug")}
+    assert all(counts[(tuple(profile.targets.items()), "user_story")] == 2 for profile in profiles)
+    assert all(counts[(tuple(profile.targets.items()), "bug")] == 1 for profile in profiles)

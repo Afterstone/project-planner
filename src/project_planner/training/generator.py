@@ -15,9 +15,9 @@ from project_planner.training.models import RubricVersion, expected_writing_form
 from project_planner.training.sampling import GenerationTarget
 
 __all__ = [
-    "GeneratedItemContent",
     "GenerationRequest",
     "LLMSyntheticItemGenerator",
+    "SyntheticItemContent",
     "SyntheticItemGenerationSignature",
     "SyntheticItemGenerator",
 ]
@@ -32,17 +32,17 @@ class GenerationRequest:
 
 
 @dataclass(frozen=True, slots=True)
-class GeneratedItemContent:
-    """Title and description produced by the strong generation model."""
+class SyntheticItemContent:
+    """Title and description of a **Synthetic Project Board Item** produced by the strong generation model."""
 
     title: str
     description: str
 
     def __post_init__(self) -> None:
         if not isinstance(self.title, str) or not self.title.strip():
-            raise GenerationValidationError("Generated item title must not be empty.")
+            raise GenerationValidationError("Synthetic Project Board Item title must not be empty.")
         if not isinstance(self.description, str) or not self.description.strip():
-            raise GenerationValidationError("Generated item description must not be empty.")
+            raise GenerationValidationError("Synthetic Project Board Item description must not be empty.")
         object.__setattr__(self, "title", self.title.strip())
         object.__setattr__(self, "description", self.description.strip())
 
@@ -53,7 +53,7 @@ class SyntheticItemGenerator(Protocol):
     @property
     def model_name(self) -> str: ...
 
-    def generate(self, request: GenerationRequest) -> GeneratedItemContent: ...
+    def generate(self, request: GenerationRequest) -> SyntheticItemContent: ...
 
 
 class SyntheticItemGenerationSignature(dspy.Signature):
@@ -119,8 +119,8 @@ class LLMSyntheticItemGenerator:
     def _ensure_lm(self) -> dspy.LM | None:
         return None if self._lm is None else self._lm.get()
 
-    def generate(self, request: GenerationRequest) -> GeneratedItemContent:
-        """Generate one item matching the target **Quality Profile**, **Item Type**, and topic."""
+    def generate(self, request: GenerationRequest) -> SyntheticItemContent:
+        """Generate one **Synthetic Project Board Item** matching the target **Quality Profile**, **Item Type**, and topic."""
         target = request.target
         expected_form = expected_writing_form(target.item_type)
         kwargs = {
@@ -138,6 +138,7 @@ class LLMSyntheticItemGenerator:
         else:
             prediction = predictor(**kwargs)
         raw_title, raw_description = require_fields(prediction, "title", "description")
-        if not isinstance(raw_title, str) or not isinstance(raw_description, str) or not raw_title.strip() or not raw_description.strip():
-            raise LLMResponseError("The strong generation model must return non-empty title and description strings.")
-        return GeneratedItemContent(title=raw_title, description=raw_description)
+        try:
+            return SyntheticItemContent(title=cast("str", raw_title), description=cast("str", raw_description))
+        except GenerationValidationError as exc:
+            raise LLMResponseError("The strong generation model must return non-empty title and description strings.") from exc

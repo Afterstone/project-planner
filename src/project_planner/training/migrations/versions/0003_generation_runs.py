@@ -12,7 +12,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-from project_planner.training.models import RunStatus
+from project_planner.training.models import GENERATION_RUN_KIND, RunStatus
 
 revision: str = "0003_generation_runs"
 down_revision: str | None = "0002_triage_results"
@@ -24,7 +24,7 @@ def upgrade() -> None:
     op.create_table(
         "runs",
         sa.Column("id", sa.Integer(), primary_key=True),
-        sa.Column("kind", sa.String(), nullable=False, server_default="generation"),
+        sa.Column("kind", sa.String(), nullable=False, server_default=GENERATION_RUN_KIND),
         sa.Column(
             "status",
             sa.Enum(

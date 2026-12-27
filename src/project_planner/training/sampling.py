@@ -8,26 +8,20 @@ from types import MappingProxyType
 from typing import Protocol
 
 from project_planner.training.errors import GenerationValidationError, TriageValidationError
-from project_planner.training.models import QualityProfile, RubricVersion, normalize_item_type
+from project_planner.training.models import (
+    QualityProfile,
+    RubricVersion,
+    clean_text,
+    ensure_unique_names,
+    normalize_item_type,
+)
 
 __all__ = [
-    "ITEM_TYPES",
     "GenerationTarget",
     "SamplingConfig",
     "SamplingStrategy",
     "StratifiedSamplingStrategy",
 ]
-
-ITEM_TYPES: tuple[str, ...] = ("user_story", "bug", "incident", "change_request", "issue")
-
-
-def _clean_string(value: object, *, field: str) -> str:
-    if not isinstance(value, str):
-        raise GenerationValidationError(f"{field} must be a string, got {type(value).__name__}.")
-    cleaned = value.strip()
-    if not cleaned:
-        raise GenerationValidationError(f"{field} must not be empty.")
-    return cleaned
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,7 +39,7 @@ class GenerationTarget:
             item_type = normalize_item_type(self.item_type)
         except TriageValidationError as exc:
             raise GenerationValidationError(f"Sampling Item Type is invalid: {exc}") from exc
-        topic = _clean_string(self.topic, field="Sampling topic")
+        topic = clean_text(self.topic, field="Sampling topic", error=GenerationValidationError)
         object.__setattr__(self, "item_type", item_type)
         object.__setattr__(self, "topic", topic)
 
@@ -89,13 +83,7 @@ class SamplingConfig:
             "count": self.count,
             "item_types": dict(self.item_types),
             "topics": list(self.topics),
-            "quality_profiles": [
-                {
-                    "targets": dict(profile.targets),
-                    "aggregate_target": profile.aggregate_target,
-                }
-                for profile in self.quality_profiles
-            ],
+            "quality_profiles": [profile.to_dict() for profile in self.quality_profiles],
         }
 
 
@@ -119,18 +107,10 @@ def _validated_item_types(raw: object) -> Mapping[str, int]:
 def _validated_topics(raw: object) -> tuple[str, ...]:
     if isinstance(raw, str | bytes) or not isinstance(raw, Iterable):
         raise GenerationValidationError("Sampling must provide a list of topics.")
-    topics: list[str] = []
-    seen: dict[str, str] = {}
-    for value in raw:
-        topic = _clean_string(value, field="Sampling topic")
-        key = topic.casefold()
-        previous = seen.get(key)
-        if previous is not None:
-            raise GenerationValidationError(f"Sampling topic {topic!r} duplicates {previous!r}.")
-        seen[key] = topic
-        topics.append(topic)
+    topics = [clean_text(value, field="Sampling topic", error=GenerationValidationError) for value in raw]
     if not topics:
         raise GenerationValidationError("Sampling must configure at least one topic.")
+    ensure_unique_names(topics, label="Sampling topic", error=GenerationValidationError)
     return tuple(topics)
 
 
@@ -162,12 +142,36 @@ def _allocate_counts(weights: Mapping[str, int], total: int) -> tuple[tuple[str,
     return tuple((item_type, allocations[item_type]) for item_type in weights)
 
 
+def _allocate_profile_cells(
+    item_type_counts: tuple[tuple[str, int], ...],
+    profile_count: int,
+) -> dict[str, tuple[int, ...]]:
+    """Balance **Quality Profile** targets within each **Item Type** allocation.
+
+    Every Item Type covers each Quality Profile as evenly as its allocated count
+    allows, and remainder targets go to the profiles with the fewest targets so far.
+    """
+    profile_totals = [0] * profile_count
+    cells: dict[str, tuple[int, ...]] = {}
+    for item_type, count in item_type_counts:
+        base, remainder = divmod(count, profile_count)
+        cell_counts = [base] * profile_count
+        profile_totals = [total + base for total in profile_totals]
+        extra_profiles = sorted(range(profile_count), key=lambda index: (profile_totals[index], index))[:remainder]
+        for profile_index in extra_profiles:
+            cell_counts[profile_index] += 1
+            profile_totals[profile_index] += 1
+        cells[item_type] = tuple(cell_counts)
+    return cells
+
+
 class StratifiedSamplingStrategy:
     """Balance targets across **Quality Profile**, **Item Type** mix, and topics.
 
     Item Type counts follow the configured mix weights using largest-remainder allocation.
-    Quality Profiles and topics are then cycled across the allocated targets so that the
-    resulting generation set covers the target space evenly.
+    Within each Item Type, Quality Profiles are balanced as evenly as the allocation allows
+    so every Quality Profile x Item Type cell is covered when the count permits. Profiles
+    cycle within each Item Type and topics cycle across the resulting targets.
     """
 
     name = "stratified"
@@ -176,16 +180,22 @@ class StratifiedSamplingStrategy:
         config.validate_against(rubric_version)
         profiles = config.quality_profiles
         topics = config.topics
+        item_type_counts = _allocate_counts(config.item_types, config.count)
+        cell_counts = _allocate_profile_cells(item_type_counts, len(profiles))
         targets: list[GenerationTarget] = []
-        index = 0
-        for item_type, item_type_count in _allocate_counts(config.item_types, config.count):
-            for _ in range(item_type_count):
-                targets.append(
-                    GenerationTarget(
-                        quality_profile=profiles[index % len(profiles)],
-                        item_type=item_type,
-                        topic=topics[index % len(topics)],
+        topic_index = 0
+        for item_type, _ in item_type_counts:
+            counts = cell_counts[item_type]
+            for round_index in range(max(counts, default=0)):
+                for profile_index, count in enumerate(counts):
+                    if round_index >= count:
+                        continue
+                    targets.append(
+                        GenerationTarget(
+                            quality_profile=profiles[profile_index],
+                            item_type=item_type,
+                            topic=topics[topic_index % len(topics)],
+                        )
                     )
-                )
-                index += 1
+                    topic_index += 1
         return tuple(targets)

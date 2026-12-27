@@ -100,10 +100,7 @@ class TriageItemRequest(BaseModel):
 
 def serialize_quality_profile(profile: QualityProfile) -> dict[str, object]:
     """Serialize a **Quality Profile** with its derived aggregate target."""
-    return {
-        "targets": dict(profile.targets),
-        "aggregate_target": profile.aggregate_target,
-    }
+    return profile.to_dict()
 
 
 def serialize_project_board_item(item: ProjectBoardItem) -> dict[str, object]:

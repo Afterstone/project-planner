@@ -3,28 +3,29 @@
 from __future__ import annotations
 
 import threading
-import time
 from pathlib import Path
 
 import pytest
 from rubric_dimension_helpers import dimension
 
 from project_planner.judge_rules import JudgeRuleSet
-from project_planner.llm import LLMConfigError
 from project_planner.training import (
     GenerationRequest,
     GenerationTarget,
     GenerationValidationError,
-    GeneratedItemContent,
     NoActiveRubricVersionError,
+    Provenance,
     QualityProfile,
     RubricDimension,
+    RubricVersion,
     RunNotFoundError,
     RunStatus,
     SamplingConfig,
     StratifiedSamplingStrategy,
+    SyntheticItemContent,
     TrainingService,
 )
+from project_planner.training.db import ProjectBoardItemRow, TrainingDatabase
 
 
 class _NoopDeriver:
@@ -41,13 +42,13 @@ class _InstantGenerator:
         self.error = error or RuntimeError("generation failed")
         self._lock = threading.Lock()
 
-    def generate(self, request: GenerationRequest) -> GeneratedItemContent:
+    def generate(self, request: GenerationRequest) -> SyntheticItemContent:
         with self._lock:
             index = len(self.calls)
             self.calls.append(request)
         if self.error_at is not None and index == self.error_at:
             raise self.error
-        return GeneratedItemContent(
+        return SyntheticItemContent(
             title=f"{request.target.item_type} #{index + 1} on {request.target.topic}",
             description=f"Description #{index + 1} for {request.target.item_type}.",
         )
@@ -59,7 +60,7 @@ class _GatedGenerator(_InstantGenerator):
         self.entered = [threading.Event() for _ in range(count)]
         self.gates = [threading.Event() for _ in range(count)]
 
-    def generate(self, request: GenerationRequest) -> GeneratedItemContent:
+    def generate(self, request: GenerationRequest) -> SyntheticItemContent:
         with self._lock:
             index = len(self.calls)
         self.entered[index].set()
@@ -192,7 +193,7 @@ def test_generation_stream_reports_live_progress_until_completed(tmp_path: Path)
     assert final.status == RunStatus.COMPLETED
     assert final.completed == 2
     assert final.total == 2
-    assert final.progress == 1.0
+    assert final.fraction_complete == 1.0
     assert final.is_terminal is True
 
 
@@ -252,7 +253,7 @@ def test_generation_uses_injected_sampling_strategy_seam(tmp_path: Path) -> None
     received: list[tuple[object, SamplingConfig]] = []
 
     class _CustomStrategy:
-        def sample(self, rubric_version, config):
+        def sample(self, rubric_version: RubricVersion, config: SamplingConfig) -> tuple[GenerationTarget, ...]:
             received.append((rubric_version, config))
             profile = config.quality_profiles[0]
             return (
@@ -293,6 +294,29 @@ def test_streaming_completed_run_yields_final_snapshot_immediately(tmp_path: Pat
     snapshots = list(service.stream_generation_run(run.id))
 
     assert snapshots == [finished]
+
+
+def test_list_project_board_items_filters_by_synthetic_provenance(tmp_path: Path) -> None:
+    service = _service(tmp_path, generator=_InstantGenerator())
+    _activate_rubric(service)
+    run = service.start_generation(_config(count=1, item_types={"user_story": 1}))
+    service.wait_for_generation_run(run.id, timeout=5)
+    with TrainingDatabase(f"sqlite:///{tmp_path / 'training.db'}", migrate=False) as database, database.session() as session:
+        session.add(
+            ProjectBoardItemRow(
+                item_type="issue",
+                title="Real item",
+                description="From GitHub.",
+                provenance=Provenance.REAL,
+                provenance_metadata={},
+            )
+        )
+        session.commit()
+
+    assert len(service.list_project_board_items()) == 2
+    assert [item.provenance for item in service.list_project_board_items(provenance=Provenance.SYNTHETIC)] == [Provenance.SYNTHETIC]
+    assert [item.provenance for item in service.list_project_board_items(provenance=Provenance.REAL)] == [Provenance.REAL]
+    assert service.list_project_board_items(run_id=run.id, provenance=Provenance.SYNTHETIC)[0].generation_run_id == run.id
 
 
 def test_default_sampling_strategy_is_stratified(tmp_path: Path) -> None:

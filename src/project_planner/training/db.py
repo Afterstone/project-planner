@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -13,7 +14,7 @@ from sqlalchemy.orm import Mapped, relationship, sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlmodel import Field, Relationship, Session, SQLModel
 
-from project_planner.training.models import Provenance, RunStatus, utc_now
+from project_planner.training.models import GENERATION_RUN_KIND, Provenance, RunStatus, utc_now
 
 __all__ = [
     "MIGRATIONS_DIR",
@@ -84,31 +85,13 @@ class RubricDimensionRow(SQLModel, table=True):
     rubric_version: Mapped[RubricVersionRow | None] = Relationship(sa_relationship=relationship("RubricVersionRow", back_populates="dimensions"))
 
 
-def _provenance_values(enum_class: type[Provenance]) -> list[str]:
-    return [member.value for member in enum_class]
-
-
-def _provenance_column_type() -> Enum:
+def _enum_column_type(enum_class: type[StrEnum], *, name: str) -> Enum:
     return Enum(
-        Provenance,
-        name="ck_project_board_items_provenance",
+        enum_class,
+        name=name,
         native_enum=False,
         create_constraint=True,
-        values_callable=_provenance_values,
-    )
-
-
-def _run_status_values(enum_class: type[RunStatus]) -> list[str]:
-    return [member.value for member in enum_class]
-
-
-def _run_status_column_type() -> Enum:
-    return Enum(
-        RunStatus,
-        name="ck_runs_status",
-        native_enum=False,
-        create_constraint=True,
-        values_callable=_run_status_values,
+        values_callable=lambda enum: [member.value for member in enum],
     )
 
 
@@ -121,7 +104,7 @@ class ProjectBoardItemRow(SQLModel, table=True):
     item_type: str
     title: str
     description: str = Field(default="")
-    provenance: Provenance = Field(sa_column=Column(_provenance_column_type(), nullable=False, index=True))
+    provenance: Provenance = Field(sa_column=Column(_enum_column_type(Provenance, name="ck_project_board_items_provenance"), nullable=False, index=True))
     provenance_metadata: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     rubric_version_id: int | None = Field(default=None, foreign_key="rubric_versions.id", index=True)
     target_scores: dict[str, int] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
@@ -140,8 +123,8 @@ class RunRow(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    kind: str = Field(default="generation", index=True)
-    status: RunStatus = Field(sa_column=Column(_run_status_column_type(), nullable=False, index=True))
+    kind: str = Field(default=GENERATION_RUN_KIND, index=True)
+    status: RunStatus = Field(sa_column=Column(_enum_column_type(RunStatus, name="ck_runs_status"), nullable=False, index=True))
     total: int
     completed: int = 0
     error: str | None = Field(default=None)

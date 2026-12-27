@@ -16,6 +16,7 @@ __all__ = [
     "ANCHOR_COUNT",
     "BASELINE_TRIAGER_ARTIFACT",
     "EXPECTED_WRITING_FORMS",
+    "GENERATION_RUN_KIND",
     "MAX_SCORE",
     "MIN_SCORE",
     "ProjectBoardItem",
@@ -29,6 +30,8 @@ __all__ = [
     "TriageEvaluation",
     "TriageItem",
     "TriageResult",
+    "clean_text",
+    "ensure_unique_names",
     "expected_writing_form",
     "normalize_item_type",
     "validate_dimensions",
@@ -39,6 +42,7 @@ ANCHOR_COUNT = 10
 MIN_SCORE = 1
 MAX_SCORE = 10
 BASELINE_TRIAGER_ARTIFACT = "baseline"
+GENERATION_RUN_KIND = "generation"
 EXPECTED_WRITING_FORMS: Mapping[str, str] = MappingProxyType({"user_story": "User Story"})
 
 
@@ -72,7 +76,7 @@ class QualityProfile:
         cleaned: dict[str, int] = {}
         seen: dict[str, str] = {}
         for raw_name, raw_score in self.targets.items():
-            name = _clean_text(raw_name, field="Quality Profile dimension name", error=GenerationValidationError)
+            name = clean_text(raw_name, field="Quality Profile dimension name", error=GenerationValidationError)
             key = name.casefold()
             previous = seen.get(key)
             if previous is not None:
@@ -89,6 +93,13 @@ class QualityProfile:
     def aggregate_target(self) -> float:
         """Return the unweighted mean of the dimension target scores."""
         return sum(self.targets.values()) / len(self.targets)
+
+    def to_dict(self) -> dict[str, object]:
+        """Return a JSON-serializable representation with derived aggregate target."""
+        return {
+            "targets": dict(self.targets),
+            "aggregate_target": self.aggregate_target,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,8 +135,8 @@ class Run:
     finished_at: datetime | None
 
     @property
-    def progress(self) -> float:
-        """Return completed progress as a fraction from 0 to 1."""
+    def fraction_complete(self) -> float:
+        """Return completed work as a fraction from 0 to 1."""
         if self.total <= 0:
             return 1.0 if self.status == RunStatus.COMPLETED else 0.0
         return self.completed / self.total
@@ -136,7 +147,7 @@ class Run:
         return self.status in (RunStatus.COMPLETED, RunStatus.FAILED)
 
 
-def _clean_text(value: object, *, field: str, error: type[TrainingError]) -> str:
+def clean_text(value: object, *, field: str, error: type[TrainingError]) -> str:
     if not isinstance(value, str):
         raise error(f"{field} must be a string, got {type(value).__name__}.")
     cleaned = value.strip()
@@ -146,11 +157,11 @@ def _clean_text(value: object, *, field: str, error: type[TrainingError]) -> str
 
 
 def _clean_rubric_text(value: object, *, field: str) -> str:
-    return _clean_text(value, field=f"Rubric dimension {field}", error=RubricValidationError)
+    return clean_text(value, field=f"Rubric dimension {field}", error=RubricValidationError)
 
 
 def _clean_triage_text(value: object, *, field: str) -> str:
-    return _clean_text(value, field=field, error=TriageValidationError)
+    return clean_text(value, field=field, error=TriageValidationError)
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,7 +188,7 @@ def _validate_dimension_sequence[T](
     return cast("tuple[T, ...]", items)
 
 
-def _ensure_unique_dimension_names(names: Iterable[str], *, label: str, error: type[TrainingError]) -> None:
+def ensure_unique_names(names: Iterable[str], *, label: str, error: type[TrainingError]) -> None:
     seen: dict[str, str] = {}
     for name in names:
         key = name.casefold()
@@ -225,7 +236,7 @@ def validate_dimensions(dimensions: object) -> tuple[RubricDimension, ...]:
             wrong_type="Rubric dimensions must be RubricDimension instances.",
         ),
     )
-    _ensure_unique_dimension_names(
+    ensure_unique_names(
         (dimension.name for dimension in items),
         label="Rubric dimension name",
         error=RubricValidationError,
@@ -307,7 +318,7 @@ def _validate_triage_dimensions(dimensions: object) -> tuple[TriageDimensionResu
             wrong_type="Triage dimension results must be TriageDimensionResult instances.",
         ),
     )
-    _ensure_unique_dimension_names(
+    ensure_unique_names(
         (result.name for result in results),
         label="Triage dimension result",
         error=TriageValidationError,
