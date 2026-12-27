@@ -6,6 +6,8 @@ import math
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 
 import dspy
@@ -16,6 +18,7 @@ from sqlmodel import Session
 from project_planner.judge_rules import JudgeRuleSet, load_rule_set
 from project_planner.llm import LLMConfigError
 from project_planner.llm_response import LLMResponseError
+from project_planner.training.containers import to_jsonable
 from project_planner.training.db import (
     ExperimentRow,
     GradingDimensionResultRow,
@@ -42,9 +45,10 @@ from project_planner.training.errors import (
     RunNotFoundError,
     SelectionRunNotFoundError,
     SelectionValidationError,
+    TriagerArtifactMismatchError,
     TriagerArtifactNotFoundError,
+    TriagerArtifactValidationError,
     TriageResultNotFoundError,
-    TriageValidationError,
 )
 from project_planner.training.experiment import (
     DEFAULT_SPLIT_SEED,
@@ -91,12 +95,15 @@ from project_planner.training.optimization import (
     OptimizationResult,
     Optimizer,
     TriagerArtifact,
+    TriagerArtifactKind,
     TriagerArtifactOption,
     evaluate_triager_split,
     experiment_triager_artifact_ref,
     normalize_optimizer_name,
     parse_experiment_triager_artifact_ref,
     resolve_builtin_optimizer,
+    supported_optimizer_names,
+    triager_artifact_metadata,
 )
 from project_planner.training.rubric_model import RubricDeriver
 from project_planner.training.sampling import GenerationTarget, SamplingConfig, SamplingStrategy, StratifiedSamplingStrategy
@@ -126,6 +133,8 @@ _RUN_ID = cast(Any, RunRow.id)
 _RUN_KIND = cast(Any, RunRow.kind)
 _SELECTION_RUN_ID = cast(Any, SelectionRunRow.id)
 _EXPERIMENT_ID = cast(Any, ExperimentRow.id)
+_OPTIMIZATION_RUN_ID = cast(Any, OptimizationResultRow.run_id)
+_OPTIMIZATION_EXPERIMENT_ID = cast(Any, OptimizationResultRow.experiment_id)
 _ITEM_ID = cast(Any, ProjectBoardItemRow.id)
 _ITEM_TYPE = cast(Any, ProjectBoardItemRow.item_type)
 _ITEM_RUN_ID = cast(Any, ProjectBoardItemRow.generation_run_id)
@@ -143,16 +152,8 @@ def _persisted_id(row_id: int | None, *, label: str) -> int:
     return row_id
 
 
-def _jsonable(value: object) -> object:
-    if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    if isinstance(value, list | tuple | set | frozenset):
-        return [_jsonable(item) for item in value]
-    return value
-
-
 def _json_object(value: Mapping[str, Any]) -> dict[str, Any]:
-    converted = _jsonable(value)
+    converted = to_jsonable(value)
     if not isinstance(converted, dict):
         raise RuntimeError("Expected a mapping when converting to a JSON object.")  # pragma: no cover
     return converted
@@ -218,7 +219,13 @@ def _selection_run_from_row(row: SelectionRunRow) -> SelectionRun:
     )
 
 
-def _experiment_from_row(row: ExperimentRow) -> Experiment:
+def _experiment_from_row(row: ExperimentRow, optimization_result: OptimizationResultRow | None = None) -> Experiment:
+    metrics = dict(row.metrics) if optimization_result is None else dict(optimization_result.metrics)
+    triager_artifact = row.triager_artifact if optimization_result is None else optimization_result.triager_artifact or None
+    if optimization_result is not None:
+        triager_program = dict(optimization_result.triager_program)
+    else:
+        triager_program = None if row.triager_program is None else dict(row.triager_program)
     return Experiment(
         id=_persisted_id(row.id, label="Experiment"),
         name=row.name,
@@ -232,11 +239,29 @@ def _experiment_from_row(row: ExperimentRow) -> Experiment:
             validation_item_ids=tuple(row.validation_item_ids),
             test_item_ids=tuple(row.test_item_ids),
         ),
-        metrics=dict(row.metrics),
-        triager_artifact=row.triager_artifact,
+        metrics=metrics,
+        triager_artifact=triager_artifact,
         created_at=row.created_at,
-        triager_program=None if row.triager_program is None else dict(row.triager_program),
+        triager_program=triager_program,
     )
+
+
+def _latest_optimization_result(session: Session, experiment_id: int) -> OptimizationResultRow | None:
+    return session.scalars(
+        select(OptimizationResultRow).where(_OPTIMIZATION_EXPERIMENT_ID == experiment_id).order_by(_OPTIMIZATION_RUN_ID.desc()).limit(1)
+    ).first()
+
+
+def _artifact_trained_at(artifact: TriagerArtifact, *, fallback: datetime) -> datetime:
+    raw = artifact.metadata.get("trained_at")
+    if isinstance(raw, str):
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except ValueError:
+            return fallback
+        if parsed.tzinfo is not None:
+            return parsed
+    return fallback
 
 
 def _optimization_result_from_row(row: OptimizationResultRow) -> dict[str, Any]:
@@ -300,19 +325,20 @@ def _ungraded_synthetic_filters() -> tuple[Any, ...]:
     return (_ITEM_PROVENANCE == Provenance.SYNTHETIC, _ITEM_ID.not_in(graded_item_ids))
 
 
+_TRIAGER_LM_UNSET_MESSAGE = (
+    "Triager LLM role: LLM_TRIAGER_MODEL is not set. Build the training service through TrainingAssembly with the Triager role configured."
+)
+
+
 class _UnconfiguredTriager:
     """Triager used when a direct service caller does not inject the configured role."""
 
     def evaluate(self, item: TriageItem, rubric_version: RubricVersion) -> TriageEvaluation:
-        raise LLMConfigError(
-            "Triager LLM role: LLM_TRIAGER_MODEL is not set. Build the training service through TrainingAssembly with the Triager role configured."
-        )
+        raise LLMConfigError(_TRIAGER_LM_UNSET_MESSAGE)
 
 
 def _raise_triager_lm_config() -> dspy.LM:
-    raise LLMConfigError(
-        "Triager LLM role: LLM_TRIAGER_MODEL is not set. Build the training service through TrainingAssembly with the Triager role configured."
-    )
+    raise LLMConfigError(_TRIAGER_LM_UNSET_MESSAGE)
 
 
 class _UnconfiguredGenerator:
@@ -333,6 +359,14 @@ class _UnconfiguredGrader:
         raise LLMConfigError(
             "Strong LLM role: LLM_STRONG_MODEL is not set. Build the training service through TrainingAssembly with the strong role configured."
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _OptimizationCompletion:
+    experiment_id: int
+    metrics: Mapping[str, Any]
+    artifact: TriagerArtifact
+    artifact_ref: str
 
 
 class TrainingService:
@@ -435,13 +469,14 @@ class TrainingService:
         else:
             experiment_id = parse_experiment_triager_artifact_ref(resolved_ref)
             if experiment_id is None:
-                raise TriageValidationError(f"Unknown Triager artifact {resolved_ref!r}.")
+                raise TriagerArtifactValidationError(f"Unknown Triager artifact {resolved_ref!r}.")
+            resolved_ref = experiment_triager_artifact_ref(experiment_id)
             experiment = self.get_experiment(experiment_id)
             if experiment.triager_program is None:
                 raise TriagerArtifactNotFoundError(f"Experiment {experiment_id} has no optimized Triager artifact.")
             artifact = TriagerArtifact.from_dict(experiment.triager_program)
             if artifact.rubric_version_id != rubric_version.id:
-                raise TriageValidationError(
+                raise TriagerArtifactMismatchError(
                     f"Optimized Triager artifact {resolved_ref} was trained for Rubric Version {artifact.rubric_version_id}, "
                     f"not active Rubric Version {rubric_version.id}."
                 )
@@ -455,10 +490,10 @@ class TrainingService:
         if artifact_ref is None:
             return BASELINE_TRIAGER_ARTIFACT
         if not isinstance(artifact_ref, str):
-            raise TriageValidationError("Triage artifact reference must be a string.")
+            raise TriagerArtifactValidationError("Triage artifact reference must be a string.")
         resolved = artifact_ref.strip()
         if not resolved:
-            raise TriageValidationError("Triage artifact reference must not be empty.")
+            raise TriagerArtifactValidationError("Triage artifact reference must not be empty.")
         return resolved
 
     def _build_artifact_triager(self, artifact: TriagerArtifact) -> Triager:
@@ -467,11 +502,12 @@ class TrainingService:
         return artifact.build_triager(lm_factory=self._triager_lm_factory)
 
     def list_triager_artifacts(self) -> tuple[TriagerArtifactOption, ...]:
-        """Return the baseline **Triager** program and every optimized **Experiment** artifact."""
+        """Return the baseline **Triager** program and optimized artifacts compatible with the active **Rubric Version**."""
+        active_version = self.get_active_rubric_version()
         options = [
             TriagerArtifactOption(
                 ref=BASELINE_TRIAGER_ARTIFACT,
-                kind="baseline",
+                kind=TriagerArtifactKind.BASELINE,
                 label="Baseline Triager",
                 experiment_id=None,
                 rubric_version_id=None,
@@ -479,10 +515,14 @@ class TrainingService:
                 created_at=None,
             )
         ]
+        if active_version is None:
+            return tuple(options)
         for experiment in self.list_experiments():
             if experiment.triager_program is None:
                 continue
             artifact = TriagerArtifact.from_dict(experiment.triager_program)
+            if artifact.rubric_version_id != active_version.id:
+                continue
             ref = experiment.triager_artifact or experiment_triager_artifact_ref(experiment.id)
             if parse_experiment_triager_artifact_ref(ref) != experiment.id:
                 ref = experiment_triager_artifact_ref(experiment.id)
@@ -490,12 +530,12 @@ class TrainingService:
             options.append(
                 TriagerArtifactOption(
                     ref=ref,
-                    kind="optimized",
+                    kind=TriagerArtifactKind.OPTIMIZED,
                     label=f"{label} · {artifact.optimizer}",
                     experiment_id=experiment.id,
                     rubric_version_id=artifact.rubric_version_id,
                     optimizer=artifact.optimizer,
-                    created_at=experiment.created_at,
+                    created_at=_artifact_trained_at(artifact, fallback=experiment.created_at),
                 )
             )
         return tuple(options)
@@ -824,18 +864,21 @@ class TrainingService:
         return self.get_experiment(experiment_id)
 
     def get_experiment(self, experiment_id: int) -> Experiment:
-        """Return one persisted **Experiment** by id."""
+        """Return one persisted **Experiment** by id with its latest optimization result overlaid."""
         with self._database.session() as session:
             row = session.scalars(select(ExperimentRow).where(_EXPERIMENT_ID == experiment_id)).first()
             if row is None:
                 raise ExperimentNotFoundError(f"Experiment {experiment_id} does not exist.")
-            return _experiment_from_row(row)
+            return _experiment_from_row(row, _latest_optimization_result(session, experiment_id))
 
     def list_experiments(self) -> tuple[Experiment, ...]:
         """Return every persisted **Experiment** ordered from oldest to newest."""
         with self._database.session() as session:
             rows = session.scalars(select(ExperimentRow).order_by(_EXPERIMENT_ID)).all()
-            return tuple(_experiment_from_row(row) for row in rows)
+            latest_results: dict[int, OptimizationResultRow] = {}
+            for result_row in session.scalars(select(OptimizationResultRow).order_by(_OPTIMIZATION_RUN_ID)).all():
+                latest_results[result_row.experiment_id] = result_row
+            return tuple(_experiment_from_row(row, latest_results.get(_persisted_id(row.id, label="Experiment"))) for row in rows)
 
     def list_experiment_examples(self, experiment_id: int) -> tuple[TrainingExample, ...]:
         """Return the selected **Training Examples** used by one **Experiment**."""
@@ -942,7 +985,7 @@ class TrainingService:
             return resolve_builtin_optimizer(normalized, lm_factory=self._triager_lm_factory)
         except OptimizationValidationError as exc:
             if self._optimizer is not None:
-                expected = ", ".join(("gepa", "bootstrap_few_shot", self._optimizer.name))
+                expected = ", ".join(dict.fromkeys((*supported_optimizer_names(), self._optimizer.name)))
                 raise OptimizationValidationError(f"Unknown Optimizer {requested!r}. Expected one of: {expected}.") from exc
             raise
 
@@ -992,6 +1035,19 @@ class TrainingService:
     ) -> None:
         try:
             self._mark_run_running(run_id)
+            train_total = len(train_examples)
+            reported_train = 0
+
+            def report_training_progress(completed_steps: int, total_steps: int) -> None:
+                nonlocal reported_train
+                if total_steps <= 0:
+                    return
+                target = min(train_total, (train_total * completed_steps) // total_steps)
+                delta = target - reported_train
+                if delta > 0:
+                    reported_train = target
+                    self._increment_run(run_id, delta)
+
             request = OptimizationRequest(
                 rubric_version=rubric_version,
                 train_examples=tuple(train_examples),
@@ -999,12 +1055,13 @@ class TrainingService:
                 test_examples=tuple(test_examples),
                 optimizer_settings=settings,
                 seed=seed,
+                on_progress=report_training_progress,
             )
             result = optimizer.optimize(request)
             if not isinstance(result, OptimizationResult):
                 raise OptimizationValidationError(f"Optimizer returned an invalid result: {type(result).__name__}.")
             artifact = self._validated_optimization_artifact(result.artifact, rubric_version)
-            self._increment_run(run_id, len(train_examples))
+            self._increment_run(run_id, train_total - reported_train)
             triager = self._build_artifact_triager(artifact)
             validation_metrics = evaluate_triager_split(
                 triager=triager,
@@ -1037,13 +1094,11 @@ class TrainingService:
                     "optimizer_settings": dict(settings),
                 }
             )
-            artifact_ref = self._persist_optimization_artifact(experiment_id, metrics, artifact)
-            run_result = {
-                "experiment_id": experiment_id,
-                "metrics": metrics,
-                "artifact": self._artifact_summary(artifact, ref=artifact_ref),
-            }
-            self._complete_run(run_id, result=run_result)
+            artifact_ref = experiment_triager_artifact_ref(experiment_id)
+            self._complete_optimization_run(
+                run_id,
+                _OptimizationCompletion(experiment_id=experiment_id, metrics=metrics, artifact=artifact, artifact_ref=artifact_ref),
+            )
         except Exception as exc:
             self._fail_run(run_id, _readable_run_error(exc, fallback="optimization failed."))
 
@@ -1057,31 +1112,6 @@ class TrainingService:
         if tuple(artifact.dimensions.keys()) != expected_names:
             raise OptimizationValidationError("Optimized Triager artifact dimensions do not match the Experiment Rubric Version.")
         return artifact
-
-    @staticmethod
-    def _artifact_summary(artifact: TriagerArtifact, *, ref: str) -> dict[str, Any]:
-        return {
-            "ref": ref,
-            "schema_version": artifact.schema_version,
-            "optimizer": artifact.optimizer,
-            "rubric_version_id": artifact.rubric_version_id,
-            "dimensions": [{"name": name, "demo_count": len(state.demos)} for name, state in artifact.dimensions.items()],
-            "format_demo_count": len(artifact.format_predictor.demos),
-            "metadata": _json_object(artifact.metadata),
-        }
-
-    def _persist_optimization_artifact(self, experiment_id: int, metrics: Mapping[str, Any], artifact: TriagerArtifact) -> str:
-        artifact_ref = experiment_triager_artifact_ref(experiment_id)
-        program = artifact.to_dict()
-        with self._database.session() as session:
-            row = session.scalars(select(ExperimentRow).where(_EXPERIMENT_ID == experiment_id)).first()
-            if row is None:
-                raise ExperimentNotFoundError(f"Experiment {experiment_id} does not exist.")
-            row.metrics = _json_object(metrics)
-            row.triager_program = _json_object(program)
-            row.triager_artifact = artifact_ref
-            session.commit()
-        return artifact_ref
 
     def _increment_run(self, run_id: int, amount: int = 1) -> None:
         if amount <= 0:
@@ -1228,28 +1258,34 @@ class TrainingService:
             row.started_at = utc_now()
             session.commit()
 
-    def _complete_run(self, run_id: int, *, result: Mapping[str, Any] | None = None) -> None:
+    def _complete_run(self, run_id: int) -> None:
         with self._database.session() as session:
             row = _require_run(session, run_id)
             row.status = RunStatus.COMPLETED
             row.completed = row.total
             row.error = None
-            if result is not None:
-                experiment_id = result.get("experiment_id")
-                metrics = result.get("metrics")
-                artifact = result.get("artifact")
-                if not isinstance(experiment_id, int) or not isinstance(metrics, Mapping) or not isinstance(artifact, Mapping):
-                    raise RuntimeError("Optimization Run result must include experiment_id, metrics, and artifact.")
-                session.add(
-                    OptimizationResultRow(
-                        run_id=run_id,
-                        experiment_id=experiment_id,
-                        metrics=_json_object(metrics),
-                        artifact_metadata=_json_object(artifact),
-                        created_at=utc_now(),
-                    )
-                )
             row.finished_at = utc_now()
+            session.commit()
+
+    def _complete_optimization_run(self, run_id: int, completion: _OptimizationCompletion) -> None:
+        artifact_metadata = triager_artifact_metadata(completion.artifact, ref=completion.artifact_ref)
+        with self._database.session() as session:
+            row = _require_run(session, run_id, kind=OPTIMIZATION_RUN_KIND)
+            row.status = RunStatus.COMPLETED
+            row.completed = row.total
+            row.error = None
+            row.finished_at = utc_now()
+            session.add(
+                OptimizationResultRow(
+                    run_id=run_id,
+                    experiment_id=completion.experiment_id,
+                    metrics=_json_object(completion.metrics),
+                    artifact_metadata=_json_object(artifact_metadata),
+                    triager_artifact=completion.artifact_ref,
+                    triager_program=_json_object(completion.artifact.to_dict()),
+                    created_at=utc_now(),
+                )
+            )
             session.commit()
 
     def _fail_run(self, run_id: int, error: str) -> None:

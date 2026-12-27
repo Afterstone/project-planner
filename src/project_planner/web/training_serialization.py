@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from project_planner.training import (
+    BASELINE_TRIAGER_ARTIFACT,
     DEFAULT_MAX_PER_CELL,
     DEFAULT_SELECTION_SEED,
     DEFAULT_SPLIT_SEED,
@@ -20,6 +20,7 @@ from project_planner.training import (
     ExperimentConfig,
     GradingDimensionResult,
     GradingResult,
+    OptimizationValidationError,
     ProjectBoardItem,
     QualityProfile,
     RubricDimension,
@@ -35,7 +36,9 @@ from project_planner.training import (
     TriagerArtifact,
     TriagerArtifactOption,
     TriageResult,
+    triager_artifact_metadata,
 )
+from project_planner.training.containers import to_jsonable
 
 __all__ = [
     "CreateRubricVersionRequest",
@@ -60,15 +63,6 @@ __all__ = [
     "serialize_triage_result",
     "serialize_triager_artifact_option",
 ]
-
-
-def _jsonable(value: object) -> object:
-    """Convert immutable mapping/tuple structures into JSON-serializable containers."""
-    if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    if isinstance(value, list | tuple | set | frozenset):
-        return [_jsonable(item) for item in value]
-    return value
 
 
 def serialize_rubric_version(version: RubricVersion) -> dict[str, object]:
@@ -133,7 +127,7 @@ class TriageItemRequest(BaseModel):
     title: str = ""
     description: str = ""
     item_type: str = ""
-    artifact_ref: str = "baseline"
+    artifact_ref: str = BASELINE_TRIAGER_ARTIFACT
 
     def to_item(self) -> TriageItem:
         return TriageItem(title=self.title, description=self.description, item_type=self.item_type)
@@ -204,14 +198,14 @@ def serialize_run(run: Run) -> dict[str, object]:
         "status": run.status.value,
         "progress": {"completed": run.completed, "total": run.total},
         "error": run.error,
-        "config": _jsonable(run.config),
+        "config": to_jsonable(run.config),
         "rubric_version_id": run.rubric_version_id,
         "created_at": run.created_at.isoformat(),
         "started_at": None if run.started_at is None else run.started_at.isoformat(),
         "finished_at": None if run.finished_at is None else run.finished_at.isoformat(),
     }
     if run.result is not None:
-        payload["result"] = _jsonable(run.result)
+        payload["result"] = to_jsonable(run.result)
     return payload
 
 
@@ -325,7 +319,7 @@ def serialize_selection_run(selection_run: SelectionRun) -> dict[str, object]:
     return {
         "id": selection_run.id,
         "strategy": selection_run.strategy,
-        "criteria": _jsonable(selection_run.criteria),
+        "criteria": to_jsonable(selection_run.criteria),
         "seed": selection_run.seed,
         "considered_item_ids": list(selection_run.considered_item_ids),
         "selected_item_ids": list(selection_run.selected_item_ids),
@@ -335,27 +329,17 @@ def serialize_selection_run(selection_run: SelectionRun) -> dict[str, object]:
 
 def serialize_artifact_metadata(artifact: TriagerArtifact, *, ref: str | None = None) -> dict[str, object]:
     """Serialize optimized **Triager** artifact metadata for comparison and selection."""
-    metadata: dict[str, object] = {
-        "ref": ref,
-        "schema_version": artifact.schema_version,
-        "optimizer": artifact.optimizer,
-        "rubric_version_id": artifact.rubric_version_id,
-        "dimension_count": len(artifact.dimensions),
-        "dimensions": [{"name": name, "demo_count": len(state.demos), "instructions": state.instructions} for name, state in artifact.dimensions.items()],
-        "format_predictor": {
-            "demo_count": len(artifact.format_predictor.demos),
-            "instructions": artifact.format_predictor.instructions,
-        },
-        "metadata": _jsonable(artifact.metadata),
-    }
-    return metadata
+    converted = to_jsonable(triager_artifact_metadata(artifact, ref=ref))
+    if not isinstance(converted, dict):  # pragma: no cover - metadata is always a mapping
+        raise RuntimeError("Triager artifact metadata must serialize to a mapping.")
+    return converted
 
 
 def serialize_triager_artifact_option(option: TriagerArtifactOption) -> dict[str, object]:
     """Serialize one selectable **Triager** artifact option."""
     return {
         "ref": option.ref,
-        "kind": option.kind,
+        "kind": option.kind.value,
         "label": option.label,
         "experiment_id": option.experiment_id,
         "rubric_version_id": option.rubric_version_id,
@@ -370,22 +354,22 @@ def serialize_experiment(experiment: Experiment) -> dict[str, object]:
         "id": experiment.id,
         "name": experiment.name,
         "selection_run_id": experiment.selection_run_id,
-        "selection_criteria": _jsonable(experiment.selection_criteria),
-        "split_criteria": _jsonable(experiment.split_criteria),
+        "selection_criteria": to_jsonable(experiment.selection_criteria),
+        "split_criteria": to_jsonable(experiment.split_criteria),
         "seed": experiment.seed,
-        "optimizer_settings": _jsonable(experiment.optimizer_settings),
+        "optimizer_settings": to_jsonable(experiment.optimizer_settings),
         "train_item_ids": list(experiment.train_item_ids),
         "validation_item_ids": list(experiment.validation_item_ids),
         "test_item_ids": list(experiment.test_item_ids),
         "split_signature": experiment.split_signature,
-        "metrics": _jsonable(experiment.metrics),
+        "metrics": to_jsonable(experiment.metrics),
         "triager_artifact": experiment.triager_artifact,
         "created_at": experiment.created_at.isoformat(),
     }
     if experiment.triager_program is not None:
         try:
             artifact = TriagerArtifact.from_dict(dict(experiment.triager_program))
-        except Exception:  # pragma: no cover - stored artifacts are validated on write
+        except OptimizationValidationError:  # pragma: no cover - stored artifacts are validated on write
             payload["artifact_metadata"] = {"ref": experiment.triager_artifact}
         else:
             payload["artifact_metadata"] = serialize_artifact_metadata(artifact, ref=experiment.triager_artifact)

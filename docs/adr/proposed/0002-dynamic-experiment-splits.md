@@ -27,7 +27,7 @@ Generated and graded synthetic **Project Board Items** accumulate in one shared 
 
 Chosen option: "**Experiments** resolve splits dynamically over a shared **Dataset**", because it keeps the pool reusable while preserving reproducibility by storing each **Experiment**'s resolved membership and configuration.
 
-Each **Experiment** records its selection criteria, split criteria, deterministic seed, resolved train/validation/test item IDs, optimizer settings, metrics, and resulting **Triager** artifact immutably.
+Each **Experiment** records its selection criteria, split criteria, deterministic seed, resolved train/validation/test item IDs, and optimizer settings immutably. Each optimization **Run** records its metrics and resulting **Triager** artifact immutably with the **Experiment**, and the **Experiment** exposes its latest optimization result.
 
 ### Consequences
 

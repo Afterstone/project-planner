@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any, cast
 
 from project_planner.llm_response import LLMResponseError
+from project_planner.training.containers import freeze_containers
 from project_planner.training.errors import (
     GenerationValidationError,
     GradingValidationError,
@@ -161,7 +162,7 @@ class Run:
 
     def __post_init__(self) -> None:
         if self.result is not None:
-            object.__setattr__(self, "result", _freeze(self.result))
+            object.__setattr__(self, "result", freeze_containers(self.result))
 
     @property
     def fraction_complete(self) -> float:
@@ -623,17 +624,6 @@ class TrainingExample:
         return None if delta is None else abs(delta) > tolerance
 
 
-def _freeze(value: object) -> object:
-    """Recursively convert mutable containers into immutable equivalents."""
-    if isinstance(value, Mapping):
-        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
-    if isinstance(value, list | tuple):
-        return tuple(_freeze(item) for item in value)
-    if isinstance(value, set | frozenset):
-        return frozenset(_freeze(item) for item in value)
-    return value
-
-
 @dataclass(frozen=True, slots=True)
 class SplitMembership:
     """Resolved train, validation, and test item IDs for one **Experiment**."""
@@ -682,7 +672,7 @@ class SelectionRun:
     created_at: datetime
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "criteria", _freeze(self.criteria))
+        object.__setattr__(self, "criteria", freeze_containers(self.criteria))
         object.__setattr__(self, "considered_item_ids", tuple(self.considered_item_ids))
         object.__setattr__(self, "selected_item_ids", tuple(self.selected_item_ids))
 
@@ -705,12 +695,12 @@ class Experiment:
     triager_program: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "selection_criteria", _freeze(self.selection_criteria))
-        object.__setattr__(self, "split_criteria", _freeze(self.split_criteria))
-        object.__setattr__(self, "optimizer_settings", _freeze(self.optimizer_settings))
-        object.__setattr__(self, "metrics", _freeze(self.metrics))
+        object.__setattr__(self, "selection_criteria", freeze_containers(self.selection_criteria))
+        object.__setattr__(self, "split_criteria", freeze_containers(self.split_criteria))
+        object.__setattr__(self, "optimizer_settings", freeze_containers(self.optimizer_settings))
+        object.__setattr__(self, "metrics", freeze_containers(self.metrics))
         if self.triager_program is not None:
-            object.__setattr__(self, "triager_program", _freeze(self.triager_program))
+            object.__setattr__(self, "triager_program", freeze_containers(self.triager_program))
         if not isinstance(self.split, SplitMembership):
             raise TypeError("Experiment split must be a SplitMembership.")
 

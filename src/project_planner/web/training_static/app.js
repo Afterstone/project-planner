@@ -26,7 +26,7 @@ const state = {
   experimentExamples: {},
   optimizationRuns: [],
   optimizationRunStreams: {},
-  triageArtifacts: [],
+  triagerArtifacts: [],
   profileSignature: null,
 };
 
@@ -767,6 +767,39 @@ function renderGenerationItems() {
   }
 }
 
+function openRunEventStream({ path, onRun, onProgress, onDone, onFailed }) {
+  if (typeof EventSource === "undefined") return null;
+  const stream = new EventSource(apiUrl(path));
+  const updateRunFromEvent = (event) => {
+    let payload;
+    try {
+      payload = JSON.parse(event.data);
+    } catch {
+      return null;
+    }
+    if (payload && payload.run) onRun(payload.run);
+    return payload;
+  };
+  stream.addEventListener("progress", (event) => {
+    const payload = updateRunFromEvent(event);
+    if (onProgress) onProgress(payload);
+  });
+  stream.addEventListener("done", (event) => {
+    updateRunFromEvent(event);
+    stream.close();
+    onDone();
+  });
+  stream.addEventListener("failed", (event) => {
+    const payload = updateRunFromEvent(event);
+    if (payload && payload.error) {
+      showError(new ApiError(payload.error.message, payload.error.hint, payload.error.code));
+    }
+    stream.close();
+    onFailed();
+  });
+  return stream;
+}
+
 function closeRunStream() {
   if (state.runStream) {
     state.runStream.close();
@@ -776,44 +809,26 @@ function closeRunStream() {
 
 function attachRunStream(runId) {
   closeRunStream();
-  if (typeof EventSource === "undefined") return;
-  const stream = new EventSource(apiUrl(`api/generation/runs/${runId}/stream`));
-  state.runStream = stream;
-
-  const updateRunFromEvent = (event) => {
-    let payload;
-    try {
-      payload = JSON.parse(event.data);
-    } catch {
-      return null;
-    }
-    if (payload && payload.run) {
-      upsertRun(payload.run);
-      if (state.currentRunId === null) state.currentRunId = payload.run.id;
+  state.runStream = openRunEventStream({
+    path: `api/generation/runs/${runId}/stream`,
+    onRun(run) {
+      upsertRun(run);
+      if (state.currentRunId === null) state.currentRunId = run.id;
       renderGenerationRun();
       renderRunHistory();
-    }
-    return payload;
-  };
-
-  stream.addEventListener("progress", (event) => {
-    const payload = updateRunFromEvent(event);
-    if (!payload || !payload.run) return;
-    loadGeneration({ resumeStream: false }).catch(showError);
-  });
-  stream.addEventListener("done", (event) => {
-    updateRunFromEvent(event);
-    closeRunStream();
-    loadGeneration({ resumeStream: false }).catch(showError);
-    loadGrading({ resumeStream: false }).catch(showError);
-  });
-  stream.addEventListener("failed", (event) => {
-    const payload = updateRunFromEvent(event);
-    if (payload && payload.error) {
-      showError(new ApiError(payload.error.message, payload.error.hint, payload.error.code));
-    }
-    closeRunStream();
-    loadGeneration({ resumeStream: false }).catch(showError);
+    },
+    onProgress() {
+      loadGeneration({ resumeStream: false }).catch(showError);
+    },
+    onDone() {
+      state.runStream = null;
+      loadGeneration({ resumeStream: false }).catch(showError);
+      loadGrading({ resumeStream: false }).catch(showError);
+    },
+    onFailed() {
+      state.runStream = null;
+      loadGeneration({ resumeStream: false }).catch(showError);
+    },
   });
 }
 
@@ -934,43 +949,24 @@ function closeGradingRunStream() {
 
 function attachGradingStream(runId) {
   closeGradingRunStream();
-  if (typeof EventSource === "undefined") return;
-  const stream = new EventSource(apiUrl(`api/grading/runs/${runId}/stream`));
-  state.gradingRunStream = stream;
-
-  const updateRunFromEvent = (event) => {
-    let payload;
-    try {
-      payload = JSON.parse(event.data);
-    } catch {
-      return null;
-    }
-    if (payload && payload.run) {
-      upsertGradingRun(payload.run);
-      if (state.currentGradingRunId === null) state.currentGradingRunId = payload.run.id;
+  state.gradingRunStream = openRunEventStream({
+    path: `api/grading/runs/${runId}/stream`,
+    onRun(run) {
+      upsertGradingRun(run);
+      if (state.currentGradingRunId === null) state.currentGradingRunId = run.id;
       renderGradingRun();
       renderGradingRunHistory();
-    }
-    return payload;
-  };
-
-  stream.addEventListener("progress", (event) => {
-    updateRunFromEvent(event);
-  });
-  stream.addEventListener("done", (event) => {
-    updateRunFromEvent(event);
-    closeGradingRunStream();
-    loadGrading({ resumeStream: false }).catch(showError);
-    loadDataset().catch(showError);
-  });
-  stream.addEventListener("failed", (event) => {
-    const payload = updateRunFromEvent(event);
-    if (payload && payload.error) {
-      showError(new ApiError(payload.error.message, payload.error.hint, payload.error.code));
-    }
-    closeGradingRunStream();
-    loadGrading({ resumeStream: false }).catch(showError);
-    loadDataset().catch(showError);
+    },
+    onDone() {
+      state.gradingRunStream = null;
+      loadGrading({ resumeStream: false }).catch(showError);
+      loadDataset().catch(showError);
+    },
+    onFailed() {
+      state.gradingRunStream = null;
+      loadGrading({ resumeStream: false }).catch(showError);
+      loadDataset().catch(showError);
+    },
   });
 }
 
@@ -1215,28 +1211,36 @@ function renderExperimentOptimizationStatus(experiment) {
   container.className = "experiment-optimization";
   const header = document.createElement("div");
   header.className = "dimension-head";
-  const label = document.createElement("span");
   const latest = runs.length > 0 ? runs[runs.length - 1] : null;
+  const active = runs.some((run) => isActiveRunStatus(run.status));
+  const label = document.createElement("span");
   label.textContent = latest
-    ? `Latest optimization Run #${latest.id}: ${runStatusLabel(latest.status)} · ${
+    ? `Optimization Runs: ${runs.length} · latest #${latest.id}: ${runStatusLabel(latest.status)} · ${
         (latest.progress && latest.progress.completed) || 0
       } / ${(latest.progress && latest.progress.total) || 0}`
     : "No optimization Runs yet";
   header.append(label);
   if (latest) header.append(createBadge(runStatusLabel(latest.status), runStatusVariant(latest.status)));
   container.append(header);
-  if (latest && latest.error) {
-    const error = document.createElement("p");
-    error.className = "muted synthetic-meta";
-    error.textContent = `Optimization error: ${latest.error}`;
-    container.append(error);
+  if (runs.length > 0) {
+    const history = document.createElement("ul");
+    history.className = "experiment-optimization-runs muted synthetic-meta";
+    for (const run of [...runs].reverse()) {
+      const entry = document.createElement("li");
+      const progress = run.progress || { completed: 0, total: run.total || 0 };
+      const finishedAt = formatDate(run.finished_at || run.created_at);
+      const errorText = run.error ? ` — ${run.error}` : "";
+      entry.textContent = `Run #${run.id}: ${runStatusLabel(run.status)} · ${progress.completed} / ${progress.total} · ${finishedAt}${errorText}`;
+      history.append(entry);
+    }
+    container.append(history);
   }
   const actions = document.createElement("div");
   actions.className = "actions";
   const optimize = document.createElement("button");
   optimize.type = "button";
-  optimize.textContent = latest && isActiveRunStatus(latest.status) ? "Optimization running…" : "Run optimization";
-  optimize.disabled = Boolean(latest && isActiveRunStatus(latest.status));
+  optimize.textContent = active ? "Optimization running…" : "Run optimization";
+  optimize.disabled = active;
   optimize.addEventListener("click", () => startOptimization(experiment.id));
   actions.append(optimize);
   container.append(actions);
@@ -1318,43 +1322,25 @@ function closeOptimizationRunStream(runId) {
 }
 
 function attachOptimizationStream(runId) {
-  if (typeof EventSource === "undefined") return;
   if (state.optimizationRunStreams[runId]) return;
-  const stream = new EventSource(apiUrl(`api/optimization-runs/${runId}/stream`));
-  state.optimizationRunStreams[runId] = stream;
-
-  const updateRunFromEvent = (event) => {
-    let payload;
-    try {
-      payload = JSON.parse(event.data);
-    } catch {
-      return null;
-    }
-    if (payload && payload.run) {
-      const nextRuns = (state.optimizationRuns || []).filter((run) => run.id !== payload.run.id);
-      state.optimizationRuns = [...nextRuns, payload.run];
+  const stream = openRunEventStream({
+    path: `api/optimization-runs/${runId}/stream`,
+    onRun(run) {
+      const nextRuns = (state.optimizationRuns || []).filter((candidate) => candidate.id !== run.id);
+      state.optimizationRuns = [...nextRuns, run];
       renderExperiments();
-    }
-    return payload;
-  };
-
-  stream.addEventListener("progress", (event) => {
-    updateRunFromEvent(event);
+    },
+    onDone() {
+      closeOptimizationRunStream(runId);
+      loadExperiments().catch(showError);
+      loadTriagerArtifacts().catch(showError);
+    },
+    onFailed() {
+      closeOptimizationRunStream(runId);
+      loadExperiments().catch(showError);
+    },
   });
-  stream.addEventListener("done", (event) => {
-    updateRunFromEvent(event);
-    closeOptimizationRunStream(runId);
-    loadExperiments().catch(showError);
-    loadTriageArtifacts().catch(showError);
-  });
-  stream.addEventListener("failed", (event) => {
-    const payload = updateRunFromEvent(event);
-    if (payload && payload.error) {
-      showError(new ApiError(payload.error.message, payload.error.hint, payload.error.code));
-    }
-    closeOptimizationRunStream(runId);
-    loadExperiments().catch(showError);
-  });
+  if (stream) state.optimizationRunStreams[runId] = stream;
 }
 
 async function startOptimization(experimentId) {
@@ -1605,7 +1591,7 @@ function switchView(viewName) {
     loadGrading().catch(showError);
   }
   if (normalized === "triage") {
-    loadTriageArtifacts().catch(showError);
+    loadTriagerArtifacts().catch(showError);
   }
   if (normalized === "dataset") {
     renderDatasetRubricOptions();
@@ -1641,30 +1627,30 @@ async function loadTriage() {
   renderTriage();
 }
 
-function renderTriageArtifacts() {
-  if (!els.triageArtifact) return;
-  const previous = els.triageArtifact.value || "baseline";
-  els.triageArtifact.replaceChildren();
+function renderTriagerArtifacts() {
+  if (!els.triagerArtifact) return;
+  const previous = els.triagerArtifact.value || "baseline";
+  els.triagerArtifact.replaceChildren();
   const artifacts =
-    state.triageArtifacts && state.triageArtifacts.length > 0
-      ? state.triageArtifacts
+    state.triagerArtifacts && state.triagerArtifacts.length > 0
+      ? state.triagerArtifacts
       : [{ ref: "baseline", kind: "baseline", label: "Baseline Triager", rubric_version_id: null, optimizer: null }];
   for (const artifact of artifacts) {
     const option = document.createElement("option");
     option.value = artifact.ref;
     const rubricText = artifact.rubric_version_id ? ` · Rubric Version #${artifact.rubric_version_id}` : "";
     option.textContent = `${artifact.label}${rubricText}`;
-    els.triageArtifact.append(option);
+    els.triagerArtifact.append(option);
   }
-  if ([...els.triageArtifact.options].some((option) => option.value === previous)) {
-    els.triageArtifact.value = previous;
+  if ([...els.triagerArtifact.options].some((option) => option.value === previous)) {
+    els.triagerArtifact.value = previous;
   }
 }
 
-async function loadTriageArtifacts() {
+async function loadTriagerArtifacts() {
   const data = await requestJson("api/triage/artifacts");
-  state.triageArtifacts = data.artifacts || [];
-  renderTriageArtifacts();
+  state.triagerArtifacts = data.artifacts || [];
+  renderTriagerArtifacts();
 }
 
 async function submitTriage(event) {
@@ -1676,7 +1662,7 @@ async function submitTriage(event) {
       title: els.triageTitle.value,
       description: els.triageDescription.value,
       item_type: els.triageItemType.value,
-      artifact_ref: els.triageArtifact ? els.triageArtifact.value || "baseline" : "baseline",
+      artifact_ref: els.triagerArtifact ? els.triagerArtifact.value || "baseline" : "baseline",
     };
     const data = await requestJson("api/triage", { method: "POST", body: JSON.stringify(payload) });
     const result = data.triage_result;
@@ -1740,7 +1726,7 @@ function init() {
   els.triageTitle = document.getElementById("triage-title");
   els.triageDescription = document.getElementById("triage-description");
   els.triageItemType = document.getElementById("triage-item-type");
-  els.triageArtifact = document.getElementById("triage-artifact");
+  els.triagerArtifact = document.getElementById("triage-artifact");
   els.triageResult = document.getElementById("triage-result");
   els.triageHistory = document.getElementById("triage-history");
   els.samplingForm = document.getElementById("sampling-form");
@@ -1823,7 +1809,7 @@ function init() {
 
   loadRubric().catch(showError);
   loadTriage().catch(showError);
-  loadTriageArtifacts().catch(showError);
+  loadTriagerArtifacts().catch(showError);
   loadGeneration().catch(showError);
   loadGrading().catch(showError);
   loadDataset().catch(showError);

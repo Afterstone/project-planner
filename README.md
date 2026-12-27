@@ -471,10 +471,12 @@ The **Dataset** view lets you:
   resolves a stratified train/validation/test split (default 70/15/15 with a recorded seed and
   configurable ratios and stratification criteria; the **Experiment** seed seeds the split while
   the selection seed is recorded in the selection criteria). The resolved item IDs, selection
-  criteria, split criteria, seed, optimizer settings, metrics, and resulting **Triager** artifact
-  are stored on the **Experiment**, and the **Dataset** view shows selected **Training Examples**,
-  split membership, and comparability between **Experiments** using matching or different
-  splits. Per ADR-0002, an item may appear in different splits across different **Experiments**.
+  criteria, split criteria, seed, and optimizer settings are stored immutably on the
+  **Experiment**; each optimization **Run** stores its metrics and resulting **Triager** artifact
+  with the **Experiment**, and the **Experiment** exposes its latest optimization result. The
+  **Dataset** view shows selected **Training Examples**, split membership, and comparability
+  between **Experiments** using matching or different splits. Per ADR-0002, an item may appear in
+  different splits across different **Experiments**.
 - Start a background optimization **Run** for an **Experiment** with a pluggable **Optimizer**
   (GEPA by default, BootstrapFewShot baseline) over the **Experiment**'s train split using the
   **Triager** role model (`LLM_TRIAGER_*`). Progress streams over Server-Sent Events, failure

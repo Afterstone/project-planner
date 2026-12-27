@@ -27,8 +27,10 @@ from project_planner.training import (
     TriageDimensionResult,
     TriageItem,
     TriagerArtifact,
+    TriagerArtifactMismatchError,
     TriagerArtifactNotFoundError,
     TriagerArtifactOption,
+    TriagerArtifactValidationError,
     TriageResult,
     TriageValidationError,
     upgrade_database,
@@ -390,6 +392,24 @@ def test_optimization_routes_map_errors_and_stream_progress() -> None:
     assert invalid_experiment.json()["error"]["code"] == "invalid_experiment"
 
 
+def test_triage_artifact_errors_map_to_specific_codes() -> None:
+    service = _FakeOptimizationService()
+    client = _client(service)
+    payload = {"title": "Add login", "description": "Users need to log in.", "item_type": "user_story"}
+
+    service.error = TriagerArtifactValidationError("Unknown Triager artifact 'missing-artifact'.")
+    invalid_artifact = client.post("/api/triage", json={**payload, "artifact_ref": "missing-artifact"})
+    service.error = TriagerArtifactMismatchError("Optimized Triager artifact experiment:1 was trained for Rubric Version 1, not 2.")
+    mismatched_artifact = client.post("/api/triage", json={**payload, "artifact_ref": "experiment:1"})
+
+    assert invalid_artifact.status_code == 400
+    assert invalid_artifact.json()["error"]["code"] == "invalid_triager_artifact"
+    assert "Triager artifact" in invalid_artifact.json()["error"]["hint"]
+    assert mismatched_artifact.status_code == 400
+    assert mismatched_artifact.json()["error"]["code"] == "triager_artifact_mismatch"
+    assert "Rubric Version" in mismatched_artifact.json()["error"]["hint"]
+
+
 def test_triage_selects_baseline_or_optimized_artifact_and_persists_reference() -> None:
     service = _FakeOptimizationService()
     client = _client(service)
@@ -462,6 +482,6 @@ def test_upgrade_database_adds_optimization_result_and_artifact_program_columns(
         assert "triager_program" in experiment_columns
         assert "optimization_results" in database.table_names()
         result_columns = {column["name"] for column in inspector.get_columns("optimization_results")}
-        assert {"run_id", "experiment_id", "metrics", "artifact_metadata", "created_at"} <= result_columns
+        assert {"run_id", "experiment_id", "metrics", "artifact_metadata", "triager_artifact", "triager_program", "created_at"} <= result_columns
         assert any(key["referred_table"] == "runs" for key in inspector.get_foreign_keys("optimization_results"))
         assert any(key["referred_table"] == "experiments" for key in inspector.get_foreign_keys("optimization_results"))

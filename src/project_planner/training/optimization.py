@@ -7,6 +7,7 @@ import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Protocol, cast
 
@@ -14,6 +15,7 @@ import dspy
 
 from project_planner.llm import LLMConfigError
 from project_planner.llm_response import LLMResponseError
+from project_planner.training.containers import freeze_containers, to_jsonable
 from project_planner.training.errors import OptimizationValidationError, TriageValidationError
 from project_planner.training.evaluation import (
     DimensionPredictor,
@@ -53,6 +55,7 @@ __all__ = [
     "Optimizer",
     "PredictorState",
     "TriagerArtifact",
+    "TriagerArtifactKind",
     "TriagerArtifactOption",
     "evaluate_triager_split",
     "experiment_triager_artifact_ref",
@@ -60,6 +63,8 @@ __all__ = [
     "parse_experiment_triager_artifact_ref",
     "rank_correlation",
     "resolve_builtin_optimizer",
+    "supported_optimizer_names",
+    "triager_artifact_metadata",
 ]
 
 DEFAULT_OPTIMIZER = "gepa"
@@ -78,24 +83,6 @@ _DIMENSION_DEMO_FIELDS = ("title", "description", "item_type", "score", "feedbac
 _DIMENSION_INPUT_FIELDS = ("title", "description", "item_type")
 _FORMAT_DEMO_FIELDS = ("title", "description", "item_type", "expected_form", "passes_format")
 _FORMAT_INPUT_FIELDS = ("title", "description", "item_type", "expected_form")
-
-
-def _jsonable(value: object) -> object:
-    if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    if isinstance(value, list | tuple | set | frozenset):
-        return [_jsonable(item) for item in value]
-    return value
-
-
-def _freeze(value: object) -> object:
-    if isinstance(value, Mapping):
-        return MappingProxyType({str(key): _freeze(item) for key, item in value.items()})
-    if isinstance(value, list | tuple):
-        return tuple(_freeze(item) for item in value)
-    if isinstance(value, set | frozenset):
-        return frozenset(_freeze(item) for item in value)
-    return value
 
 
 def experiment_triager_artifact_ref(experiment_id: int) -> str:
@@ -136,7 +123,7 @@ class PredictorState:
         for demo in cast("Iterable[object]", raw_demos):
             if not isinstance(demo, Mapping):
                 raise OptimizationValidationError("Predictor demos must be mappings.")
-            frozen = _freeze(dict(cast("Mapping[str, Any]", demo)))
+            frozen = freeze_containers(dict(cast("Mapping[str, Any]", demo)))
             demos.append(cast("Mapping[str, Any]", frozen))
         object.__setattr__(self, "demos", tuple(demos))
 
@@ -144,7 +131,7 @@ class PredictorState:
         """Return a JSON-serializable predictor state."""
         return {
             "instructions": self.instructions,
-            "demos": [_jsonable(demo) for demo in self.demos],
+            "demos": [to_jsonable(demo) for demo in self.demos],
         }
 
     @classmethod
@@ -202,7 +189,7 @@ class TriagerArtifact:
             raise OptimizationValidationError("Triager artifact Format Adherence predictor must be a PredictorState.")
         if not isinstance(self.metadata, Mapping):
             raise OptimizationValidationError("Triager artifact metadata must be a mapping.")
-        object.__setattr__(self, "metadata", cast("Mapping[str, Any]", _freeze(dict(self.metadata))))
+        object.__setattr__(self, "metadata", cast("Mapping[str, Any]", freeze_containers(dict(self.metadata))))
 
     def to_dict(self) -> dict[str, object]:
         """Return a JSON-serializable representation of the program."""
@@ -212,7 +199,7 @@ class TriagerArtifact:
             "optimizer": self.optimizer,
             "dimensions": [{"name": name, "predictor": state.to_dict()} for name, state in self.dimensions.items()],
             "format_predictor": self.format_predictor.to_dict(),
-            "metadata": _jsonable(self.metadata),
+            "metadata": to_jsonable(self.metadata),
         }
 
     @classmethod
@@ -278,6 +265,24 @@ class TriagerArtifact:
             predictor_factory=predictor_factory,
             format_predictor_factory=format_predictor_factory,
         )
+
+
+def triager_artifact_metadata(artifact: TriagerArtifact, *, ref: str | None = None) -> dict[str, Any]:
+    """Return the shared JSON metadata summary for an optimized **Triager** artifact."""
+    payload: dict[str, Any] = {
+        "ref": ref,
+        "schema_version": artifact.schema_version,
+        "optimizer": artifact.optimizer,
+        "rubric_version_id": artifact.rubric_version_id,
+        "dimension_count": len(artifact.dimensions),
+        "dimensions": [{"name": name, "demo_count": len(state.demos), "instructions": state.instructions} for name, state in artifact.dimensions.items()],
+        "format_predictor": {
+            "demo_count": len(artifact.format_predictor.demos),
+            "instructions": artifact.format_predictor.instructions,
+        },
+        "metadata": to_jsonable(artifact.metadata),
+    }
+    return payload
 
 
 ArtifactDimensionPredictorFactory = Callable[[RubricDimension, PredictorState], DimensionPredictor]
@@ -367,17 +372,28 @@ class ArtifactTriager:
         return TriageEvaluation(dimensions=dimensions, format_adherence=format_adherence)
 
 
+class TriagerArtifactKind(StrEnum):
+    """Whether a selectable **Triager** artifact is the baseline or an optimized program."""
+
+    BASELINE = "baseline"
+    OPTIMIZED = "optimized"
+
+
 @dataclass(frozen=True, slots=True)
 class TriagerArtifactOption:
     """Selectable **Triager** artifact shown in the **Triage** workbench."""
 
     ref: str
-    kind: str
+    kind: TriagerArtifactKind
     label: str
     experiment_id: int | None
     rubric_version_id: int | None
     optimizer: str | None
     created_at: datetime | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, TriagerArtifactKind):
+            object.__setattr__(self, "kind", TriagerArtifactKind(self.kind))
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,12 +406,15 @@ class OptimizationRequest:
     test_examples: tuple[TrainingExample, ...]
     optimizer_settings: Mapping[str, Any]
     seed: int
+    on_progress: Callable[[int, int], None] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "train_examples", tuple(self.train_examples))
         object.__setattr__(self, "validation_examples", tuple(self.validation_examples))
         object.__setattr__(self, "test_examples", tuple(self.test_examples))
         object.__setattr__(self, "optimizer_settings", MappingProxyType(dict(self.optimizer_settings)))
+        if self.on_progress is not None and not callable(self.on_progress):
+            raise OptimizationValidationError("Optimizer progress callback must be callable.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,7 +429,7 @@ class OptimizationResult:
             raise OptimizationValidationError("Optimizer must return a TriagerArtifact.")
         if not isinstance(self.diagnostics, Mapping):
             raise OptimizationValidationError("Optimizer diagnostics must be a mapping.")
-        object.__setattr__(self, "diagnostics", cast("Mapping[str, Any]", _freeze(dict(self.diagnostics))))
+        object.__setattr__(self, "diagnostics", cast("Mapping[str, Any]", freeze_containers(dict(self.diagnostics))))
 
 
 class Optimizer(Protocol):
@@ -429,9 +448,6 @@ def normalize_optimizer_name(name: object) -> str:
     if not normalized:
         raise OptimizationValidationError("Optimizer name must not be empty.")
     return _OPTIMIZER_ALIASES.get(normalized, normalized)
-
-
-_normalize_optimizer_name = normalize_optimizer_name
 
 
 def _setting_or_error(settings: Mapping[str, Any], *, allowed: set[str], optimizer_name: str) -> dict[str, Any]:
@@ -509,7 +525,7 @@ def _state_from_predictor(predictor: object, *, input_fields: Sequence[str], val
     demos: list[dict[str, object]] = []
     for raw_demo in getattr(predictor, "demos", ()) or ():
         mapping = _demo_mapping(raw_demo)
-        demos.append({key: _jsonable(value) for key, value in mapping.items() if key in valid})
+        demos.append({key: to_jsonable(value) for key, value in mapping.items() if key in valid})
     return PredictorState(instructions=instructions if isinstance(instructions, str) else "", demos=tuple(demos))
 
 
@@ -521,6 +537,18 @@ def _default_format_state() -> PredictorState:
     return PredictorState(instructions=str(FormatAdherenceSignature.instructions or ""))
 
 
+def _score_error(gold_score: object, pred_score: object) -> tuple[float, int, int] | None:
+    if gold_score is None or pred_score is None:
+        return None
+    try:
+        numeric_pred = int(cast("Any", pred_score))
+        numeric_gold = int(cast("Any", gold_score))
+    except TypeError, ValueError:
+        return None
+    delta = abs(numeric_pred - numeric_gold)
+    return max(0.0, 1.0 - delta / (MAX_SCORE - MIN_SCORE)), numeric_pred, numeric_gold
+
+
 def _gepa_dimension_metric(  # noqa: PLR0913, PLR0917 - DSPy GEPA metric protocol accepts six positional arguments
     gold: object,
     pred: object,
@@ -530,18 +558,13 @@ def _gepa_dimension_metric(  # noqa: PLR0913, PLR0917 - DSPy GEPA metric protoco
     program_trace: object = None,
 ) -> dspy.Prediction:
     del trace, pred_name, pred_trace, program_trace
-    gold_score = getattr(gold, "score", None)
     pred_score = getattr(pred, "score", None)
     pred_feedback = getattr(pred, "feedback", "")
-    if gold_score is None or pred_score is None:
+    similarity = _score_error(getattr(gold, "score", None), pred_score)
+    if similarity is None:
         return dspy.Prediction(score=0.0, feedback=f"Expected an integer score, got {pred_score!r}.")
-    try:
-        numeric_pred = int(cast("Any", pred_score))
-        numeric_gold = int(cast("Any", gold_score))
-    except TypeError, ValueError:
-        return dspy.Prediction(score=0.0, feedback=f"Expected an integer score, got {pred_score!r}.")
+    score, numeric_pred, numeric_gold = similarity
     delta = abs(numeric_pred - numeric_gold)
-    score = max(0.0, 1.0 - delta / (MAX_SCORE - MIN_SCORE))
     feedback = (
         f"Predicted score {numeric_pred}, target score {numeric_gold} (absolute error {delta}). "
         f"Predicted textual feedback: {str(pred_feedback).strip() or '(none)'}"
@@ -567,11 +590,8 @@ def _gepa_format_metric(  # noqa: PLR0913, PLR0917 - DSPy GEPA metric protocol a
 
 def _bootstrap_dimension_metric(gold: object, pred: object, trace: object = None) -> float:
     del trace
-    try:
-        delta = abs(int(cast("Any", pred).score) - int(cast("Any", gold).score))
-    except TypeError, ValueError:
-        return 0.0
-    return max(0.0, 1.0 - delta / (MAX_SCORE - MIN_SCORE))
+    similarity = _score_error(getattr(gold, "score", None), getattr(pred, "score", None))
+    return 0.0 if similarity is None else similarity[0]
 
 
 def _bootstrap_format_metric(gold: object, pred: object, trace: object = None) -> float:
@@ -598,6 +618,55 @@ _BOOTSTRAP_ALLOWED_SETTINGS = {
 }
 
 
+def _compile_triager_states(
+    request: OptimizationRequest,
+    lm: dspy.LM,
+    *,
+    optimizer_factory: Callable[[object], object],
+    dimension_metric: object,
+    format_metric: object,
+) -> tuple[dict[str, PredictorState], PredictorState]:
+    total_steps = len(request.rubric_version.dimensions) + 1
+    completed_steps = 0
+
+    def report_step() -> None:
+        nonlocal completed_steps
+        completed_steps += 1
+        if request.on_progress is not None:
+            request.on_progress(completed_steps, total_steps)
+
+    states: dict[str, PredictorState] = {}
+    with dspy.context(lm=lm):
+        for dimension in request.rubric_version.dimensions:
+            trainset = _dimension_trainset(request.train_examples, dimension)
+            if not trainset:
+                states[dimension.name] = _default_dimension_state(dimension)
+            else:
+                predictor = dspy.Predict(TriageDimensionSignature.with_instructions(dimension_instructions(dimension)))
+                optimizer = cast("Any", optimizer_factory(dimension_metric))
+                compiled = optimizer.compile(predictor, trainset=trainset)
+                states[dimension.name] = _state_from_predictor(
+                    compiled,
+                    input_fields=_DIMENSION_INPUT_FIELDS,
+                    valid_fields=_DIMENSION_DEMO_FIELDS,
+                )
+            report_step()
+        format_trainset = _format_trainset(request.train_examples)
+        if not format_trainset:
+            format_state = _default_format_state()
+        else:
+            format_predictor = dspy.Predict(FormatAdherenceSignature.with_instructions(str(FormatAdherenceSignature.instructions or "")))
+            format_optimizer = cast("Any", optimizer_factory(format_metric))
+            compiled_format = format_optimizer.compile(format_predictor, trainset=format_trainset)
+            format_state = _state_from_predictor(
+                compiled_format,
+                input_fields=_FORMAT_INPUT_FIELDS,
+                valid_fields=_FORMAT_DEMO_FIELDS,
+            )
+        report_step()
+    return states, format_state
+
+
 class GEPAOptimizer:
     """Default **Optimizer** backed by DSPy GEPA."""
 
@@ -616,22 +685,13 @@ class GEPAOptimizer:
         if not budget_keys:
             settings["auto"] = "light"
         settings.setdefault("seed", request.seed)
-        states: dict[str, PredictorState] = {}
-        with dspy.context(lm=lm):
-            for dimension in request.rubric_version.dimensions:
-                trainset = _dimension_trainset(request.train_examples, dimension)
-                if not trainset:
-                    states[dimension.name] = _default_dimension_state(dimension)
-                    continue
-                predictor = dspy.Predict(TriageDimensionSignature.with_instructions(dimension_instructions(dimension)))
-                optimizer = dspy.GEPA(metric=cast("Any", _gepa_dimension_metric), reflection_lm=lm, **settings)
-                compiled = optimizer.compile(predictor, trainset=trainset)
-                states[dimension.name] = _state_from_predictor(
-                    compiled,
-                    input_fields=_DIMENSION_INPUT_FIELDS,
-                    valid_fields=_DIMENSION_DEMO_FIELDS,
-                )
-            format_state = self._optimize_format(request, lm, settings)
+        states, format_state = _compile_triager_states(
+            request,
+            lm,
+            optimizer_factory=lambda metric: dspy.GEPA(metric=cast("Any", metric), reflection_lm=lm, **settings),
+            dimension_metric=_gepa_dimension_metric,
+            format_metric=_gepa_format_metric,
+        )
         artifact = TriagerArtifact(
             rubric_version_id=request.rubric_version.id,
             optimizer=self.name,
@@ -639,16 +699,6 @@ class GEPAOptimizer:
             format_predictor=format_state,
         )
         return OptimizationResult(artifact=artifact)
-
-    @staticmethod
-    def _optimize_format(request: OptimizationRequest, lm: dspy.LM, settings: Mapping[str, Any]) -> PredictorState:
-        trainset = _format_trainset(request.train_examples)
-        if not trainset:
-            return _default_format_state()
-        predictor = dspy.Predict(FormatAdherenceSignature.with_instructions(str(FormatAdherenceSignature.instructions or "")))
-        optimizer = dspy.GEPA(metric=cast("Any", _gepa_format_metric), reflection_lm=lm, **settings)
-        compiled = optimizer.compile(predictor, trainset=trainset)
-        return _state_from_predictor(compiled, input_fields=_FORMAT_INPUT_FIELDS, valid_fields=_FORMAT_DEMO_FIELDS)
 
 
 class BootstrapFewShotOptimizer:
@@ -663,33 +713,13 @@ class BootstrapFewShotOptimizer:
         """Optimize per-dimension Triager predictors with BootstrapFewShot and return an artifact."""
         lm = _require_lm(self._lm_factory, optimizer_name="BootstrapFewShot")
         settings = _setting_or_error(request.optimizer_settings, allowed=_BOOTSTRAP_ALLOWED_SETTINGS, optimizer_name="BootstrapFewShot")
-        states: dict[str, PredictorState] = {}
-        with dspy.context(lm=lm):
-            for dimension in request.rubric_version.dimensions:
-                trainset = _dimension_trainset(request.train_examples, dimension)
-                if not trainset:
-                    states[dimension.name] = _default_dimension_state(dimension)
-                    continue
-                predictor = dspy.Predict(TriageDimensionSignature.with_instructions(dimension_instructions(dimension)))
-                optimizer = dspy.BootstrapFewShot(metric=_bootstrap_dimension_metric, **settings)
-                compiled = optimizer.compile(predictor, trainset=trainset)
-                states[dimension.name] = _state_from_predictor(
-                    compiled,
-                    input_fields=_DIMENSION_INPUT_FIELDS,
-                    valid_fields=_DIMENSION_DEMO_FIELDS,
-                )
-            format_trainset = _format_trainset(request.train_examples)
-            if format_trainset:
-                format_predictor = dspy.Predict(FormatAdherenceSignature.with_instructions(str(FormatAdherenceSignature.instructions or "")))
-                format_optimizer = dspy.BootstrapFewShot(metric=_bootstrap_format_metric, **settings)
-                compiled_format = format_optimizer.compile(format_predictor, trainset=format_trainset)
-                format_state = _state_from_predictor(
-                    compiled_format,
-                    input_fields=_FORMAT_INPUT_FIELDS,
-                    valid_fields=_FORMAT_DEMO_FIELDS,
-                )
-            else:
-                format_state = _default_format_state()
+        states, format_state = _compile_triager_states(
+            request,
+            lm,
+            optimizer_factory=lambda metric: dspy.BootstrapFewShot(metric=metric, **settings),
+            dimension_metric=_bootstrap_dimension_metric,
+            format_metric=_bootstrap_format_metric,
+        )
         artifact = TriagerArtifact(
             rubric_version_id=request.rubric_version.id,
             optimizer=self.name,
@@ -699,24 +729,25 @@ class BootstrapFewShotOptimizer:
         return OptimizationResult(artifact=artifact)
 
 
+_BUILTIN_OPTIMIZER_TYPES: dict[str, type[GEPAOptimizer] | type[BootstrapFewShotOptimizer]] = {
+    DEFAULT_OPTIMIZER: GEPAOptimizer,
+    BOOTSTRAP_FEW_SHOT_OPTIMIZER: BootstrapFewShotOptimizer,
+}
+
+
+def supported_optimizer_names() -> tuple[str, ...]:
+    """Return the built-in **Optimizer** names in stable order."""
+    return tuple(_BUILTIN_OPTIMIZER_TYPES)
+
+
 def resolve_builtin_optimizer(name: object, *, lm_factory: Callable[[], dspy.LM] | None = None) -> Optimizer:
     """Resolve a built-in **Optimizer** by configured name."""
     normalized = normalize_optimizer_name(name)
-    if normalized == DEFAULT_OPTIMIZER:
-        return GEPAOptimizer(lm_factory=lm_factory)
-    if normalized == BOOTSTRAP_FEW_SHOT_OPTIMIZER:
-        return BootstrapFewShotOptimizer(lm_factory=lm_factory)
-    expected = ", ".join((DEFAULT_OPTIMIZER, BOOTSTRAP_FEW_SHOT_OPTIMIZER))
-    raise OptimizationValidationError(f"Unknown Optimizer {name!r}. Expected one of: {expected}.")
-
-
-def resolve_optimizer_name(name: object = DEFAULT_OPTIMIZER) -> str:
-    """Normalize an optimizer setting name and validate it is a supported built-in."""
-    normalized = normalize_optimizer_name(name)
-    if normalized not in {DEFAULT_OPTIMIZER, BOOTSTRAP_FEW_SHOT_OPTIMIZER}:
-        expected = ", ".join((DEFAULT_OPTIMIZER, BOOTSTRAP_FEW_SHOT_OPTIMIZER))
+    optimizer_type = _BUILTIN_OPTIMIZER_TYPES.get(normalized)
+    if optimizer_type is None:
+        expected = ", ".join(supported_optimizer_names())
         raise OptimizationValidationError(f"Unknown Optimizer {name!r}. Expected one of: {expected}.")
-    return normalized
+    return optimizer_type(lm_factory=lm_factory)
 
 
 def _average_ranks(values: Sequence[float]) -> list[float]:

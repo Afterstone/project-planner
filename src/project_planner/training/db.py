@@ -240,7 +240,11 @@ class SelectionRunRow(SQLModel, table=True):
 
 
 class ExperimentRow(SQLModel, table=True):
-    """Immutable **Experiment** row with resolved split membership and configuration."""
+    """Immutable **Experiment** row with resolved split membership and configuration.
+
+    Optimization results are persisted append-only in :class:`OptimizationResultRow` so this
+    row's selection, split, configuration, and initial metadata are never rewritten.
+    """
 
     __tablename__ = "experiments"
 
@@ -261,7 +265,7 @@ class ExperimentRow(SQLModel, table=True):
 
 
 class OptimizationResultRow(SQLModel, table=True):
-    """Persisted metrics and artifact metadata for one optimization **Run**."""
+    """Persisted metrics, artifact metadata, and serialized program for one optimization **Run**."""
 
     __tablename__ = "optimization_results"
 
@@ -269,6 +273,8 @@ class OptimizationResultRow(SQLModel, table=True):
     experiment_id: int = Field(foreign_key="experiments.id", index=True)
     metrics: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     artifact_metadata: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    triager_artifact: str = Field(default="", nullable=False)
+    triager_program: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
 
 

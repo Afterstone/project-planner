@@ -17,7 +17,9 @@ __all__ = [
     "TrainingError",
     "TriageResultNotFoundError",
     "TriageValidationError",
+    "TriagerArtifactMismatchError",
     "TriagerArtifactNotFoundError",
+    "TriagerArtifactValidationError",
 ]
 
 
@@ -79,3 +81,11 @@ class TriageValidationError(TrainingError):
 
 class TriageResultNotFoundError(TrainingError):
     """Raised when a Triage result is requested but does not exist."""
+
+
+class TriagerArtifactValidationError(TrainingError):
+    """Raised when a selected Triager artifact reference is malformed or unknown."""
+
+
+class TriagerArtifactMismatchError(TrainingError):
+    """Raised when a selected optimized Triager artifact was trained for another Rubric Version."""

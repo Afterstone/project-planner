@@ -26,6 +26,8 @@ def upgrade() -> None:
         sa.Column("experiment_id", sa.Integer(), nullable=False),
         sa.Column("metrics", sa.JSON(), nullable=False),
         sa.Column("artifact_metadata", sa.JSON(), nullable=False),
+        sa.Column("triager_artifact", sa.String(), nullable=False),
+        sa.Column("triager_program", sa.JSON(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(["run_id"], ["runs.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["experiment_id"], ["experiments.id"]),

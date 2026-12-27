@@ -42,17 +42,21 @@ from project_planner.training import (
     SelectionConfig,
     SplitConfig,
     SyntheticItemContent,
+    TrainingDatabase,
     TrainingExample,
     TrainingService,
     TriageDimensionResult,
     TriageEvaluation,
     TriageItem,
     TriagerArtifact,
+    TriagerArtifactMismatchError,
     TriagerArtifactNotFoundError,
+    TriagerArtifactValidationError,
     experiment_triager_artifact_ref,
     rank_correlation,
     resolve_builtin_optimizer,
 )
+from project_planner.training.db import ExperimentRow
 
 _CREATED_AT = datetime(2026, 12, 27, 10, 30, tzinfo=UTC)
 
@@ -141,6 +145,8 @@ class _FakeOptimizer:
 
     def optimize(self, request: OptimizationRequest) -> OptimizationResult:
         self.requests.append(request)
+        if request.on_progress is not None:
+            request.on_progress(1, 2)
         if self._error is not None:
             raise self._error
         artifact = self._artifact_builder(request)  # type: ignore[operator]
@@ -233,14 +239,38 @@ def _predictions_for_experiment(service: TrainingService, experiment: Experiment
     return predictions
 
 
-def test_optimization_run_computes_split_metrics_persists_artifact_and_reloads(tmp_path: Path) -> None:  # noqa: PLR0915 - end-to-end service contract
+def test_optimization_run_computes_split_metrics_persists_artifact_and_reloads(  # noqa: PLR0915 - end-to-end service contract
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     fake_optimizer = _FakeOptimizer()
     predictions: dict[str, tuple[int, int, bool]] = {}
     created_artifacts: list[TriagerArtifact] = []
 
-    def artifact_factory(artifact: TriagerArtifact) -> _PredictionMapTriager:
+    class _ArtifactBackedPredictor:
+        def __init__(self, signature: object) -> None:
+            self.signature = signature
+            self.demos: list[object] = []
+
+        def __call__(self, **kwargs: object) -> object:
+            instructions = getattr(self.signature, "instructions", "")
+            title = str(kwargs["title"])
+            scores = predictions.get(title, (9, 9, True))
+            output_fields = getattr(getattr(self.signature, "output_fields", None), "keys", lambda: [])()
+            if "passes_format" in list(output_fields):
+                assert "Optimized Format Adherence instructions" in instructions
+                return SimpleNamespace(passes_format=scores[2])
+            if "Clarity" in instructions:
+                assert "Optimized Clarity instructions" in instructions
+                return SimpleNamespace(score=scores[0], feedback=f"Optimized Clarity feedback for {title}")
+            assert "Optimized Scope instructions" in instructions
+            return SimpleNamespace(score=scores[1], feedback=f"Optimized Scope feedback for {title}")
+
+    monkeypatch.setattr(dspy, "Predict", _ArtifactBackedPredictor)
+
+    def artifact_factory(artifact: TriagerArtifact) -> ArtifactTriager:
         created_artifacts.append(artifact)
-        return _PredictionMapTriager(predictions, artifact)
+        return artifact.build_triager()
 
     service = _service(tmp_path, optimizer=fake_optimizer, artifact_triager_factory=artifact_factory)
     experiment = _prepare_experiment(service)
@@ -316,6 +346,15 @@ def test_optimization_run_computes_split_metrics_persists_artifact_and_reloads(t
     assert assets[1].experiment_id == experiment.id
     assert assets[1].optimizer == "gepa"
     assert assets[1].rubric_version_id == 1
+    assert assets[1].created_at is not None
+    assert assets[1].created_at.isoformat() == artifact.metadata["trained_at"]
+    with TrainingDatabase(f"sqlite:///{tmp_path / 'training.db'}", migrate=False) as database:
+        with database.session() as session:
+            row = session.get(ExperimentRow, experiment.id)
+            assert row is not None
+            assert row.metrics == {}
+            assert row.triager_artifact is None
+            assert row.triager_program is None
     assert service.list_optimization_runs(experiment_id=experiment.id) == (finished,)
     assert service.list_optimization_runs(experiment_id=experiment.id + 99) == ()
     assert service.list_optimization_runs() == (finished,)
@@ -341,7 +380,8 @@ def test_optimization_run_computes_split_metrics_persists_artifact_and_reloads(t
     reopened.close()
 
     reopened_again = _service(tmp_path, optimizer=fake_optimizer, artifact_triager_factory=artifact_factory)
-    reproduced = reopened_again.triage_item(triage_item, artifact_ref=experiment_triager_artifact_ref(experiment.id))
+    reproduced = reopened_again.triage_item(triage_item, artifact_ref=f"experiment:0{experiment.id}")
+    assert reproduced.artifact_ref == experiment_triager_artifact_ref(experiment.id)
     assert reproduced.dimensions == optimized_result.dimensions
     assert reproduced.format_adherence == optimized_result.format_adherence
     assert reopened_again.get_experiment_artifact(experiment.id).dimensions["Clarity"].demos == artifact.dimensions["Clarity"].demos
@@ -441,11 +481,12 @@ def test_triage_rejects_mismatched_optimized_artifact_rubric_version_and_unknown
     new_rubric = service.create_rubric_version((dimension("Clarity"), dimension("Scope"), dimension("Risk")))
     service.activate_rubric_version(new_rubric.id)
     item = TriageItem(title="Title", description="Body", item_type="issue")
-    with pytest.raises(Exception, match="trained for Rubric Version 1"):
+    assert [option.ref for option in service.list_triager_artifacts()] == [BASELINE_TRIAGER_ARTIFACT]
+    with pytest.raises(TriagerArtifactMismatchError, match="trained for Rubric Version 1"):
         service.triage_item(item, artifact_ref=experiment_triager_artifact_ref(experiment.id))
-    with pytest.raises(Exception, match="Unknown Triager artifact"):
+    with pytest.raises(TriagerArtifactValidationError, match="Unknown Triager artifact"):
         service.triage_item(item, artifact_ref="missing-artifact")
-    with pytest.raises(Exception, match="must not be empty"):
+    with pytest.raises(TriagerArtifactValidationError, match="must not be empty"):
         service.triage_item(item, artifact_ref="   ")
     service.close()
 
@@ -537,6 +578,7 @@ def test_builtin_gepa_and_bootstrap_optimizers_compile_and_serialize_predictors(
         item=_unused_item(1, item_type="user_story"),
         grading=_unused_grading(1, format_adherence=True),
     )
+    progress: list[tuple[int, int]] = []
     request = OptimizationRequest(
         rubric_version=rubric,
         train_examples=(example,),
@@ -544,6 +586,7 @@ def test_builtin_gepa_and_bootstrap_optimizers_compile_and_serialize_predictors(
         test_examples=(),
         optimizer_settings={"max_metric_calls": 4},
         seed=1,
+        on_progress=lambda completed, total: progress.append((completed, total)),
     )
     monkeypatch.setattr(dspy, "context", lambda **kwargs: nullcontext())
     sentinel_lm = object()
@@ -574,6 +617,7 @@ def test_builtin_gepa_and_bootstrap_optimizers_compile_and_serialize_predictors(
     assert gepa_result.artifact.format_predictor.instructions.endswith("(evolved)")
     assert len(gepa_result.artifact.format_predictor.demos) == 1
     assert len(gepa_instances) == 3
+    assert progress == [(1, 3), (2, 3), (3, 3)]
     assert gepa_instances[0].kwargs["reflection_lm"] is sentinel_lm  # type: ignore[attr-defined]
     assert gepa_instances[0].kwargs["max_metric_calls"] == 4  # type: ignore[attr-defined]
     metric = gepa_instances[0].kwargs["metric"]  # type: ignore[attr-defined]

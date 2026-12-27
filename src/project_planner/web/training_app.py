@@ -35,9 +35,12 @@ from project_planner.training import (
     SelectionValidationError,
     TrainingAssembly,
     TrainingService,
+    TriagerArtifactMismatchError,
     TriagerArtifactNotFoundError,
+    TriagerArtifactValidationError,
     TriageResultNotFoundError,
     TriageValidationError,
+    experiment_triager_artifact_ref,
 )
 from project_planner.web.conventions import (
     COMMON_ERROR_RULES,
@@ -115,6 +118,18 @@ TRAINING_ERROR_RULES: tuple[ErrorRule, ...] = (
         HTTP_BAD_REQUEST,
         "invalid_rubric",
         "A Rubric Version needs at least one named dimension with a descriptor and ten anchors (scores 1-10).",
+    ),
+    ErrorRule(
+        (TriagerArtifactValidationError,),
+        HTTP_BAD_REQUEST,
+        "invalid_triager_artifact",
+        "Select the baseline Triager or an optimized Triager artifact listed in the Triage workbench.",
+    ),
+    ErrorRule(
+        (TriagerArtifactMismatchError,),
+        HTTP_BAD_REQUEST,
+        "triager_artifact_mismatch",
+        "Select an optimized Triager artifact trained for the active Rubric Version, or run optimization again.",
     ),
     ErrorRule(
         (TriageValidationError,),
@@ -571,10 +586,9 @@ def _register_experiment_artifact_routes(app: FastAPI, factory: ServiceFactory) 
 
         def load() -> dict[str, object]:
             service = factory()
-            experiment = service.get_experiment(experiment_id)
             artifact = service.get_experiment_artifact(experiment_id)
             return {
-                "artifact": serialize_artifact_metadata(artifact, ref=experiment.triager_artifact),
+                "artifact": serialize_artifact_metadata(artifact, ref=experiment_triager_artifact_ref(experiment_id)),
                 "program": artifact.to_dict(),
             }
 
