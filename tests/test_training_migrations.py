@@ -123,9 +123,7 @@ def test_provenance_persists_stored_enum_values_and_enforces_check_constraint(tm
 
         with database.engine.connect() as connection:
             stored_values = connection.execute(text("SELECT provenance FROM project_board_items")).scalars().all()
-            table_sql = connection.execute(
-                text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'project_board_items'")
-            ).scalar_one()
+            table_sql = connection.execute(text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'project_board_items'")).scalar_one()
         assert stored_values == ["real"]
         assert "CHECK (provenance IN ('real', 'synthetic'))" in table_sql
 
