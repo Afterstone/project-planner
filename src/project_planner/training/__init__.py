@@ -1,7 +1,7 @@
 """Synthetic training vertical: service, persistence, and Rubric Version management."""
 
 from project_planner.training.assembly import TrainingAssembly
-from project_planner.training.db import TrainingDatabase, database_from_url, upgrade_database
+from project_planner.training.db import TrainingDatabase, upgrade_database
 from project_planner.training.errors import (
     RubricValidationError,
     RubricVersionNotFoundError,
@@ -40,6 +40,5 @@ __all__ = [
     "TrainingDatabase",
     "TrainingError",
     "TrainingService",
-    "database_from_url",
     "upgrade_database",
 ]

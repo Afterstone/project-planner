@@ -6,7 +6,7 @@ from typing import Any, Optional, Protocol
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Engine, UniqueConstraint, create_engine, event, inspect
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Engine, Index, UniqueConstraint, create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlmodel import Field, Relationship, Session, SQLModel
@@ -20,7 +20,6 @@ __all__ = [
     "RubricVersionRow",
     "TrainingDatabase",
     "alembic_config",
-    "database_from_url",
     "upgrade_database",
 ]
 
@@ -42,7 +41,10 @@ class RubricVersionRow(SQLModel, table=True):
     """Persisted immutable **Rubric Version** row."""
 
     __tablename__ = "rubric_versions"
-    __table_args__ = (CheckConstraint("version_number > 0", name="ck_rubric_versions_positive_number"),)
+    __table_args__ = (
+        CheckConstraint("version_number > 0", name="ck_rubric_versions_positive_number"),
+        Index("uq_rubric_versions_single_active", "is_active", unique=True, sqlite_where=text("is_active = 1")),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     version_number: int = Field(index=True, unique=True)
@@ -149,8 +151,3 @@ class TrainingDatabase:
 
     def __exit__(self, *args: object) -> None:
         self.dispose()
-
-
-def database_from_url(database_url: str, *, migrate: bool = True) -> TrainingDatabase:
-    """Create a :class:`TrainingDatabase` for ``database_url``."""
-    return TrainingDatabase(database_url, migrate=migrate)

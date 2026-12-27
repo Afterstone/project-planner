@@ -29,6 +29,13 @@ def upgrade() -> None:
     )
     op.create_index("ix_rubric_versions_version_number", "rubric_versions", ["version_number"], unique=True)
     op.create_index("ix_rubric_versions_is_active", "rubric_versions", ["is_active"])
+    op.create_index(
+        "uq_rubric_versions_single_active",
+        "rubric_versions",
+        ["is_active"],
+        unique=True,
+        sqlite_where=sa.text("is_active = 1"),
+    )
 
     op.create_table(
         "rubric_dimensions",
@@ -71,5 +78,6 @@ def downgrade() -> None:
     op.drop_table("rubric_dimensions")
 
     op.drop_index("ix_rubric_versions_is_active", table_name="rubric_versions")
+    op.drop_index("uq_rubric_versions_single_active", table_name="rubric_versions")
     op.drop_index("ix_rubric_versions_version_number", table_name="rubric_versions")
     op.drop_table("rubric_versions")

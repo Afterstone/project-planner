@@ -94,6 +94,16 @@ def test_project_board_items_schema_supports_real_and_synthetic_provenance(tmp_p
         session.rollback()
 
 
+def test_schema_allows_at_most_one_active_rubric_version(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url)
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        session.add_all([RubricVersionRow(version_number=1, is_active=True), RubricVersionRow(version_number=2, is_active=True)])
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+
 def test_upgrade_database_is_idempotent(tmp_path: Path) -> None:
     url = _url(tmp_path)
     upgrade_database(url)

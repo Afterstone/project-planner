@@ -155,6 +155,7 @@ def error_payload(
     exc: Exception,
     *,
     error_mapping: Sequence[ErrorRule] = DASHBOARD_ERROR_RULES,
+    fallback_code: str = "review_failed",
 ) -> tuple[int, dict[str, object]]:
     """Return the HTTP status and JSON body describing an error raised by a backend call.
 
@@ -168,4 +169,4 @@ def error_payload(
     known = _mapped_error_payload(exc, error_mapping)
     if known is not None:
         return known
-    return _HTTP_BAD_GATEWAY, error_body("review_failed", f"{type(exc).__name__}: {exc}")
+    return _HTTP_BAD_GATEWAY, error_body(fallback_code, f"{type(exc).__name__}: {exc}")

@@ -29,18 +29,20 @@ from project_planner.training import (
     TrainingService,
 )
 from project_planner.web.conventions import (
+    ErrorRule,
     call_backend,
     cross_origin_guard,
     install_error_handlers,
 )
-from project_planner.web.serialization import ErrorRule
 
-__all__ = ["TRAINING_ERROR_RULES", "TRAINING_STATIC_DIR", "create_training_app", "serialize_rubric_version"]
+__all__ = ["TRAINING_CROSS_ORIGIN_MESSAGE", "TRAINING_ERROR_RULES", "TRAINING_STATIC_DIR", "create_training_app", "serialize_rubric_version"]
 
 TRAINING_STATIC_DIR = Path(__file__).resolve().parent / "training_static"
+TRAINING_CROSS_ORIGIN_MESSAGE = "Training actions must be started from the project-planner training page."
+TRAINING_FALLBACK_ERROR_CODE = "training_failed"
 _LOGGER = logging.getLogger(__name__)
 ServiceFactory = Callable[[], TrainingService]
-_reject_cross_origin = cross_origin_guard()
+_reject_cross_origin = cross_origin_guard(TRAINING_CROSS_ORIGIN_MESSAGE)
 
 _HTTP_BAD_GATEWAY = 502
 _HTTP_SERVICE_UNAVAILABLE = 503
@@ -135,7 +137,7 @@ def create_training_app(settings: Settings | None = None, *, service_factory: Se
                 "versions": [serialize_rubric_version(version) for version in versions],
             }
 
-        return call_backend(load, error_mapping=TRAINING_ERROR_RULES, logger=_LOGGER)
+        return call_backend(load, error_mapping=TRAINING_ERROR_RULES, logger=_LOGGER, fallback_code=TRAINING_FALLBACK_ERROR_CODE)
 
     @app.post("/api/rubric/derive", dependencies=[Depends(_reject_cross_origin)])
     def derive_rubric() -> dict[str, object]:
@@ -143,7 +145,7 @@ def create_training_app(settings: Settings | None = None, *, service_factory: Se
             service = factory()
             return {"rubric_version": serialize_rubric_version(service.derive_rubric())}
 
-        return call_backend(run, error_mapping=TRAINING_ERROR_RULES, logger=_LOGGER)
+        return call_backend(run, error_mapping=TRAINING_ERROR_RULES, logger=_LOGGER, fallback_code=TRAINING_FALLBACK_ERROR_CODE)
 
     @app.post("/api/rubric/versions", status_code=201, dependencies=[Depends(_reject_cross_origin)])
     def create_rubric_version(payload: CreateRubricVersionRequest) -> dict[str, object]:
@@ -152,7 +154,7 @@ def create_training_app(settings: Settings | None = None, *, service_factory: Se
             dimensions = [dimension.to_dimension() for dimension in payload.dimensions]
             return {"rubric_version": serialize_rubric_version(service.create_rubric_version(dimensions))}
 
-        return call_backend(run, error_mapping=TRAINING_ERROR_RULES, logger=_LOGGER)
+        return call_backend(run, error_mapping=TRAINING_ERROR_RULES, logger=_LOGGER, fallback_code=TRAINING_FALLBACK_ERROR_CODE)
 
     @app.post("/api/rubric/versions/{version_id}/activate", dependencies=[Depends(_reject_cross_origin)])
     def activate_rubric_version(version_id: int) -> dict[str, object]:
@@ -160,7 +162,7 @@ def create_training_app(settings: Settings | None = None, *, service_factory: Se
             service = factory()
             return {"rubric_version": serialize_rubric_version(service.activate_rubric_version(version_id))}
 
-        return call_backend(run, error_mapping=TRAINING_ERROR_RULES, logger=_LOGGER)
+        return call_backend(run, error_mapping=TRAINING_ERROR_RULES, logger=_LOGGER, fallback_code=TRAINING_FALLBACK_ERROR_CODE)
 
     app.mount("/static", StaticFiles(directory=TRAINING_STATIC_DIR), name="static")
     return app

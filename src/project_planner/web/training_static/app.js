@@ -283,11 +283,11 @@ async function loadRubric() {
   renderVersions();
 }
 
-async function deriveRubric() {
+async function runAction(action) {
   clearError();
   setBusy(true);
   try {
-    await requestJson("api/rubric/derive", { method: "POST" });
+    await action();
     await loadRubric();
   } catch (error) {
     showError(error);
@@ -296,36 +296,24 @@ async function deriveRubric() {
   }
 }
 
+async function deriveRubric() {
+  await runAction(() => requestJson("api/rubric/derive", { method: "POST" }));
+}
+
 async function saveVersion() {
-  clearError();
   const dimensions = collectEditorDimensions();
-  setBusy(true);
-  try {
+  await runAction(async () => {
     await requestJson("api/rubric/versions", {
       method: "POST",
       body: JSON.stringify({ dimensions }),
     });
     state.editing = false;
     els.editorSection.hidden = true;
-    await loadRubric();
-  } catch (error) {
-    showError(error);
-  } finally {
-    setBusy(false);
-  }
+  });
 }
 
 async function activateVersion(versionId) {
-  clearError();
-  setBusy(true);
-  try {
-    await requestJson(`api/rubric/versions/${versionId}/activate`, { method: "POST" });
-    await loadRubric();
-  } catch (error) {
-    showError(error);
-  } finally {
-    setBusy(false);
-  }
+  await runAction(() => requestJson(`api/rubric/versions/${versionId}/activate`, { method: "POST" }));
 }
 
 function init() {

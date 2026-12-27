@@ -251,6 +251,24 @@ def test_rubric_deriver_failure_on_first_derive_leaves_no_versions(tmp_path: Pat
     assert service.list_rubric_versions() == ()
 
 
+def test_invalid_rubric_from_deriver_is_reported_as_model_response_error(tmp_path: Path) -> None:
+    class _InvalidDeriver:
+        def derive(self, rules: JudgeRuleSet) -> tuple[RubricDimension, ...]:
+            return ("not a dimension",)  # type: ignore[return-value]
+
+    service = TrainingService(
+        database_url=f"sqlite:///{tmp_path / 'training.db'}",
+        rubric_deriver=_InvalidDeriver(),
+        rules_loader=_RulesLoader(),
+    )
+
+    with pytest.raises(LLMResponseError, match=r"The strong model returned an invalid rubric: Rubric dimensions must be RubricDimension instances\."):
+        service.derive_rubric()
+
+    assert service.get_active_rubric_version() is None
+    assert service.list_rubric_versions() == ()
+
+
 def test_dimension_validation_normalizes_and_requires_ten_anchors() -> None:
     dimension = RubricDimension(name="  Clarity ", descriptor="  Clear writing  ", anchors=tuple(f" level {score} " for score in range(1, 11)))
 

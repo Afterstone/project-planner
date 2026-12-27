@@ -178,7 +178,11 @@ def test_derive_rubric_returns_new_version_and_rejects_cross_site_requests() -> 
     accepted = client.post("/api/rubric/derive", headers={"Sec-Fetch-Site": "same-origin"})
 
     assert rejected.status_code == 403
-    assert rejected.json()["error"]["code"] == "cross_origin"
+    assert rejected.json()["error"] == {
+        "code": "cross_origin",
+        "message": "Training actions must be started from the project-planner training page.",
+        "hint": "",
+    }
     assert service.derive_calls == 1
     assert accepted.status_code == 200
     version = service.get_active_rubric_version()
@@ -279,7 +283,7 @@ def test_training_web_maps_domain_errors_to_readable_envelopes() -> None:
         "hint": "Refresh the rubric versions and try again.",
     }
     assert unexpected.status_code == 502
-    assert unexpected.json() == {"error": {"code": "review_failed", "message": "RuntimeError: provider down", "hint": ""}}
+    assert unexpected.json() == {"error": {"code": "training_failed", "message": "RuntimeError: provider down", "hint": ""}}
 
 
 def test_list_rubric_failure_is_mapped_to_readable_error() -> None:
@@ -289,7 +293,7 @@ def test_list_rubric_failure_is_mapped_to_readable_error() -> None:
     response = _client(service).get("/api/rubric")
 
     assert response.status_code == 502
-    assert response.json() == {"error": {"code": "review_failed", "message": "RuntimeError: database unavailable", "hint": ""}}
+    assert response.json() == {"error": {"code": "training_failed", "message": "RuntimeError: database unavailable", "hint": ""}}
 
 
 def test_main_app_mounts_training_vertical_under_its_own_namespace() -> None:

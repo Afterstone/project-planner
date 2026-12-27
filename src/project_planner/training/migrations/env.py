@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from alembic import context
-from sqlalchemy import create_engine, pool
 from sqlalchemy.engine import Connection
 from sqlmodel import SQLModel
 
 # Importing the table models registers them on SQLModel.metadata.
-import project_planner.training.db as training_db  # noqa: F401
+import project_planner.training.db as training_db
 
 target_metadata = SQLModel.metadata
+create_engine_for_url = training_db.create_engine_for_url
 
 
 def _database_url() -> str:
@@ -42,7 +42,7 @@ def run_migrations_with_connection(connection: Connection) -> None:
 
 def run_migrations_online() -> None:
     """Create an engine for the configured URL and run migrations."""
-    connectable = create_engine(_database_url(), poolclass=pool.NullPool, future=True)
+    connectable = create_engine_for_url(_database_url())
     try:
         with connectable.connect() as connection:
             run_migrations_with_connection(connection)

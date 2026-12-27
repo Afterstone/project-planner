@@ -10,12 +10,13 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session
 
 from project_planner.judge_rules import JudgeRuleSet, load_rule_set
+from project_planner.llm_response import LLMResponseError
 from project_planner.training.db import (
     RubricDimensionRow,
     RubricVersionRow,
     TrainingDatabase,
 )
-from project_planner.training.errors import RubricVersionNotFoundError
+from project_planner.training.errors import RubricValidationError, RubricVersionNotFoundError
 from project_planner.training.models import RubricDimension, RubricVersion, utc_now, validate_dimensions
 from project_planner.training.rubric_model import RubricDeriver
 
@@ -67,11 +68,6 @@ class TrainingService:
         self._rubric_deriver = rubric_deriver
         self._rules_loader = rules_loader
 
-    @property
-    def database(self) -> TrainingDatabase:
-        """Return the vertical's database handle."""
-        return self._database
-
     def close(self) -> None:
         """Release database connections held by the service."""
         self._database.dispose()
@@ -104,40 +100,44 @@ class TrainingService:
         selection untouched.
         """
         rules = self._rules_loader()
-        dimensions = validate_dimensions(self._rubric_deriver.derive(rules))
+        try:
+            dimensions = validate_dimensions(self._rubric_deriver.derive(rules))
+        except RubricValidationError as exc:
+            raise LLMResponseError(f"The strong model returned an invalid rubric: {exc}") from exc
+        return self._store_version(dimensions, active=True)
+
+    def create_rubric_version(self, dimensions: Sequence[RubricDimension]) -> RubricVersion:
+        """Save an edited **Rubric** as a new immutable, inactive **Rubric Version**."""
+        normalized = validate_dimensions(dimensions)
+        return self._store_version(normalized, active=False)
+
+    def activate_rubric_version(self, version_id: int) -> RubricVersion:
+        """Make one **Rubric Version** active without changing any version's contents."""
+        with self._database.session() as session:
+            target = self._require_version(session, version_id)
+            rows = session.scalars(select(RubricVersionRow)).all()
+            for existing in rows:
+                existing.is_active = False
+            session.flush()
+            target.is_active = True
+            session.flush()
+            session.commit()
+        return self.get_rubric_version(version_id)
+
+    def _store_version(self, dimensions: Sequence[RubricDimension], *, active: bool) -> RubricVersion:
         with self._database.session() as session:
             version_number = self._next_version_number(session)
-            for existing in session.scalars(select(RubricVersionRow)).all():
-                existing.is_active = False
-            row = RubricVersionRow(version_number=version_number, is_active=True, created_at=utc_now())
+            if active:
+                for existing in session.scalars(select(RubricVersionRow)).all():
+                    existing.is_active = False
+                session.flush()
+            row = RubricVersionRow(version_number=version_number, is_active=active, created_at=utc_now())
             session.add(row)
             session.flush()
             row_id = _persisted_id(row)
             self._add_dimensions(session, row_id, dimensions)
             session.commit()
         return self.get_rubric_version(row_id)
-
-    def create_rubric_version(self, dimensions: Sequence[RubricDimension]) -> RubricVersion:
-        """Save an edited **Rubric** as a new immutable, inactive **Rubric Version**."""
-        normalized = validate_dimensions(dimensions)
-        with self._database.session() as session:
-            version_number = self._next_version_number(session)
-            row = RubricVersionRow(version_number=version_number, is_active=False, created_at=utc_now())
-            session.add(row)
-            session.flush()
-            row_id = _persisted_id(row)
-            self._add_dimensions(session, row_id, normalized)
-            session.commit()
-        return self.get_rubric_version(row_id)
-
-    def activate_rubric_version(self, version_id: int) -> RubricVersion:
-        """Make one **Rubric Version** active without changing any version's contents."""
-        with self._database.session() as session:
-            self._require_version(session, version_id)
-            for existing in session.scalars(select(RubricVersionRow)).all():
-                existing.is_active = existing.id == version_id
-            session.commit()
-        return self.get_rubric_version(version_id)
 
     @staticmethod
     def _add_dimensions(session: Session, version_id: int, dimensions: Sequence[RubricDimension]) -> None:
