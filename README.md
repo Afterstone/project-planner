@@ -420,17 +420,17 @@ CLI-ready for later). The **Rubric** view at `/training/` lets you:
 
 - View the active **Rubric Version** and version history.
 - Regenerate a **Rubric** from the current judge rules using the strong-role model
-  (`LLM_STRONG_*`), creating a new active immutable version.
+  (`LLM_STRONG_*`), creating a new active immutable **Rubric Version**.
 - Edit quality dimensions, descriptors, and 1–10 anchors and save them as a new immutable
-  version, then activate any version.
+  **Rubric Version**, then activate any **Rubric Version**.
 - See readable errors for model, rules, or configuration failures without altering the active
-  version.
+  **Rubric Version**.
 
 Training API endpoints (mounted under `/training`):
 
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /training/api/rubric` | Active **Rubric Version** plus version history |
-| `POST /training/api/rubric/derive` | Derive a new active version from the current judge rules |
-| `POST /training/api/rubric/versions` | Save edited dimensions as a new immutable version |
-| `POST /training/api/rubric/versions/{id}/activate` | Make a version active |
+| `POST /training/api/rubric/derive` | Derive a new active **Rubric Version** from the current judge rules |
+| `POST /training/api/rubric/versions` | Save edited dimensions as a new immutable **Rubric Version** |
+| `POST /training/api/rubric/versions/{id}/activate` | Make a **Rubric Version** active |

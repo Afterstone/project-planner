@@ -50,12 +50,12 @@ def test_project_board_items_schema_supports_real_and_synthetic_provenance(tmp_p
     url = _url(tmp_path)
     upgrade_database(url)
     with TrainingDatabase(url, migrate=False) as database, database.session() as session:
-        rubric = RubricVersionRow(version_number=1, is_active=True)
-        session.add(rubric)
+        rubric_version = RubricVersionRow(version_number=1, is_active=True)
+        session.add(rubric_version)
         session.flush()
         session.add(
             RubricDimensionRow(
-                rubric_version_id=rubric.id,
+                rubric_version_id=rubric_version.id,
                 position=0,
                 name="Clarity",
                 descriptor="The item is understandable.",
@@ -77,7 +77,7 @@ def test_project_board_items_schema_supports_real_and_synthetic_provenance(tmp_p
                     description="Generated.",
                     provenance="synthetic",
                     provenance_metadata={"generator_model": "strong-model"},
-                    rubric_version_id=rubric.id,
+                    rubric_version_id=rubric_version.id,
                 ),
             ]
         )
@@ -86,7 +86,7 @@ def test_project_board_items_schema_supports_real_and_synthetic_provenance(tmp_p
         items = session.scalars(select(ProjectBoardItemRow).order_by(ProjectBoardItemRow.provenance)).all()
         assert [item.provenance for item in items] == ["real", "synthetic"]
         assert items[1].provenance_metadata == {"generator_model": "strong-model"}
-        assert items[1].rubric_version_id == rubric.id
+        assert items[1].rubric_version_id == rubric_version.id
 
         session.add(ProjectBoardItemRow(item_type="issue", title="Bad", description="", provenance="other", provenance_metadata={}))
         with pytest.raises(IntegrityError):

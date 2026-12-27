@@ -10,7 +10,7 @@ class TrainingError(RuntimeError):
 
 
 class RubricValidationError(TrainingError):
-    """Raised when a Rubric edit is malformed or cannot be saved."""
+    """Raised when Rubric Version content is malformed or cannot be saved."""
 
 
 class RubricVersionNotFoundError(TrainingError):

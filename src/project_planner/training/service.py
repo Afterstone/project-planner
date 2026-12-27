@@ -107,7 +107,7 @@ class TrainingService:
         return self._store_version(dimensions, active=True)
 
     def create_rubric_version(self, dimensions: Sequence[RubricDimension]) -> RubricVersion:
-        """Save an edited **Rubric** as a new immutable, inactive **Rubric Version**."""
+        """Save edited quality dimensions as a new immutable, inactive **Rubric Version**."""
         normalized = validate_dimensions(dimensions)
         return self._store_version(normalized, active=False)
 

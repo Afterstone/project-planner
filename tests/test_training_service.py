@@ -74,7 +74,7 @@ def _service(
     return service, fake_deriver, loader
 
 
-def test_service_initializes_database_and_starts_with_no_active_rubric(tmp_path: Path) -> None:
+def test_service_initializes_database_and_starts_with_no_active_rubric_version(tmp_path: Path) -> None:
     service, _, _ = _service(tmp_path)
 
     assert service.get_active_rubric_version() is None
@@ -203,7 +203,7 @@ def test_create_rubric_version_rejects_non_dimension_entries(tmp_path: Path) -> 
     ],
     ids=["model", "response", "config"],
 )
-def test_failed_model_call_surfaces_error_and_does_not_corrupt_active_rubric(
+def test_failed_model_call_surfaces_error_and_does_not_corrupt_active_rubric_version(
     tmp_path: Path,
     expected_error: Exception,
 ) -> None:

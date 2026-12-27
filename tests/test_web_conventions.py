@@ -29,8 +29,8 @@ _NEW_NAMESPACE_ERROR_MAPPING = (
         (_RubricVersionNotFoundError,),
         status_code=404,
         code="rubric_version_not_found",
-        message="The requested rubric version does not exist.",
-        hint="Open a rubric version from the training page.",
+        message="The requested Rubric Version does not exist.",
+        hint="Open a Rubric Version from the training page.",
     ),
 )
 
@@ -116,8 +116,8 @@ def test_new_namespace_maps_its_own_domain_error_through_extension_seam() -> Non
     assert response.json() == {
         "error": {
             "code": "rubric_version_not_found",
-            "message": "The requested rubric version does not exist.",
-            "hint": "Open a rubric version from the training page.",
+            "message": "The requested Rubric Version does not exist.",
+            "hint": "Open a Rubric Version from the training page.",
         }
     }
 
