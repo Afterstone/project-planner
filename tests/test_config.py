@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from project_planner.config import Settings
+from project_planner.config import PROJECT_ROOT, Settings
 from project_planner.llm import LLMConfigError, build_lm, build_role_lm
 
 
@@ -21,8 +21,7 @@ def test_defaults() -> None:
     assert settings.github_repo_token is None
     assert settings.github_repo == "Afterstone/project-planner"
     assert settings.judge_rules_file is None
-    assert settings.training_database_url.startswith("sqlite:///")
-    assert settings.training_database_url.endswith("/training.db")
+    assert settings.training_database_url == f"sqlite:///{PROJECT_ROOT / 'training.db'}"
     assert settings.llm_provider == "openrouter"
     assert settings.llm_temperature == 0.0
     assert settings.llm_max_tokens == 2048
@@ -125,6 +124,12 @@ def test_reads_training_database_url_from_environment(monkeypatch: pytest.Monkey
     settings = Settings(_env_file=None)
 
     assert settings.training_database_url == "sqlite:///custom-training.db"
+
+
+def test_env_example_does_not_override_default_training_database() -> None:
+    settings = Settings(_env_file=PROJECT_ROOT / ".env.example")
+
+    assert settings.training_database_url == f"sqlite:///{PROJECT_ROOT / 'training.db'}"
 
 
 @pytest.mark.parametrize(
