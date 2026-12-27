@@ -10,7 +10,7 @@ from rubric_dimension_helpers import dimension
 from project_planner.config import Settings
 from project_planner.judge_rules import RuleFileError
 from project_planner.llm import LLMConfigError
-from project_planner.training import TrainingAssembly, TriageItem
+from project_planner.training import QualityProfile, RunStatus, SamplingConfig, TrainingAssembly, TriageItem
 
 
 def _settings(tmp_path: Path, **overrides: object) -> Settings:
@@ -67,4 +67,25 @@ def test_assembly_wires_triager_role_and_reports_missing_triager_model_without_p
         service.triage_item(TriageItem(title="Add login", description="Users need to log in.", item_type="issue"))
 
     assert service.list_triage_results() == ()
+    service.close()
+
+
+def test_assembly_wires_strong_generation_role_and_failed_run_reports_missing_model(tmp_path: Path) -> None:
+    assembly = TrainingAssembly(_settings(tmp_path))
+    service = assembly.service()
+    created = service.create_rubric_version((dimension("Clarity"),))
+    service.activate_rubric_version(created.id)
+    config = SamplingConfig(
+        count=1,
+        item_types={"issue": 1},
+        topics=("onboarding",),
+        quality_profiles=(QualityProfile(targets={"Clarity": 5}),),
+    )
+
+    started = service.start_generation(config)
+    failed = service.wait_for_generation_run(started.id, timeout=5)
+
+    assert failed.status == RunStatus.FAILED
+    assert "LLM_STRONG_MODEL is not set" in (failed.error or "")
+    assert service.list_project_board_items() == ()
     service.close()

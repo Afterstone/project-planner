@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
@@ -16,11 +18,19 @@ from project_planner.llm import LLMConfigError
 from project_planner.llm_response import LLMResponseError
 from project_planner.training import (
     BASELINE_TRIAGER_ARTIFACT,
+    GenerationValidationError,
     NoActiveRubricVersionError,
+    ProjectBoardItem,
+    Provenance,
+    QualityProfile,
     RubricDimension,
     RubricValidationError,
     RubricVersion,
     RubricVersionNotFoundError,
+    Run,
+    RunNotFoundError,
+    RunStatus,
+    SamplingConfig,
     TriageDimensionResult,
     TriageItem,
     TriageResult,
@@ -82,6 +92,92 @@ def _serialized_triage(result: TriageResult) -> dict[str, object]:
     }
 
 
+def _run(
+    run_id: int = 3,
+    *,
+    status: RunStatus = RunStatus.COMPLETED,
+    completed: int = 2,
+    total: int = 2,
+    error: str | None = None,
+) -> Run:
+    return Run(
+        id=run_id,
+        kind="generation",
+        status=status,
+        completed=completed,
+        total=total,
+        error=error,
+        config={
+            "count": total,
+            "item_types": {"user_story": 1},
+            "topics": ["onboarding"],
+            "quality_profiles": [{"targets": {"Clarity": 8, "Scope": 4}, "aggregate_target": 6.0}],
+        },
+        rubric_version_id=1,
+        created_at=_CREATED_AT,
+        started_at=None if status == RunStatus.PENDING else _CREATED_AT,
+        finished_at=_CREATED_AT if status in {RunStatus.COMPLETED, RunStatus.FAILED} else None,
+    )
+
+
+def _serialized_run(run: Run) -> dict[str, object]:
+    return {
+        "id": run.id,
+        "kind": run.kind,
+        "status": run.status.value,
+        "progress": {"completed": run.completed, "total": run.total},
+        "error": run.error,
+        "config": dict(run.config),
+        "rubric_version_id": run.rubric_version_id,
+        "created_at": run.created_at.isoformat(),
+        "started_at": None if run.started_at is None else run.started_at.isoformat(),
+        "finished_at": None if run.finished_at is None else run.finished_at.isoformat(),
+    }
+
+
+def _item(item_id: int = 11, *, run_id: int = 3) -> ProjectBoardItem:
+    return ProjectBoardItem(
+        id=item_id,
+        item_type="user_story",
+        title="Add SSO login",
+        description="As an admin, I want SSO so that users can sign in.",
+        provenance=Provenance.SYNTHETIC,
+        provenance_metadata={
+            "generator_model": "strong-model",
+            "sampling_context": {"strategy": "stratified", "run_id": run_id},
+        },
+        rubric_version_id=1,
+        target_quality_profile=QualityProfile(targets={"Clarity": 8, "Scope": 4}),
+        generation_run_id=run_id,
+        created_at=_CREATED_AT,
+    )
+
+
+def _serialized_item(item: ProjectBoardItem) -> dict[str, object]:
+    profile = item.target_quality_profile
+    return {
+        "id": item.id,
+        "item_type": item.item_type,
+        "title": item.title,
+        "description": item.description,
+        "provenance": item.provenance.value,
+        "provenance_metadata": dict(item.provenance_metadata),
+        "rubric_version_id": item.rubric_version_id,
+        "target_quality_profile": None if profile is None else {"targets": dict(profile.targets), "aggregate_target": profile.aggregate_target},
+        "generation_run_id": item.generation_run_id,
+        "created_at": item.created_at.isoformat(),
+    }
+
+
+def _sampling_payload() -> dict[str, object]:
+    return {
+        "count": 2,
+        "item_types": {"user_story": 1},
+        "topics": ["onboarding"],
+        "quality_profiles": [{"targets": {"Clarity": 8, "Scope": 4}}],
+    }
+
+
 class _FakeTrainingService:
     def __init__(self, versions: tuple[RubricVersion, ...] = ()) -> None:
         self.versions: list[RubricVersion] = list(versions)
@@ -99,6 +195,20 @@ class _FakeTrainingService:
         self.get_triage_error: Exception | None = None
         self.triage_calls: list[TriageItem] = []
         self.get_triage_calls: list[int] = []
+        self.runs: list[Run] = []
+        self.items: list[ProjectBoardItem] = []
+        self.start_generation_calls: list[SamplingConfig] = []
+        self.start_generation_error: Exception | None = None
+        self.next_run: Run | None = None
+        self.list_generation_error: Exception | None = None
+        self.get_generation_error: Exception | None = None
+        self.list_items_error: Exception | None = None
+        self.get_generation_calls: list[int] = []
+        self.stream_snapshots: list[Run] = []
+        self.stream_error: Exception | None = None
+        self.stream_calls: list[int] = []
+        self.list_items_run_ids: list[int | None] = []
+        self.list_items_provenances: list[Provenance | None] = []
 
     def _active(self) -> RubricVersion | None:
         return next((version for version in self.versions if version.is_active), None)
@@ -174,6 +284,43 @@ class _FakeTrainingService:
         if result is None:
             raise TriageResultNotFoundError(f"Triage result {triage_id} does not exist.")
         return result
+
+    def start_generation(self, config: SamplingConfig) -> Run:
+        self.start_generation_calls.append(config)
+        if self.start_generation_error is not None:
+            raise self.start_generation_error
+        run = self.next_run or _run(len(self.runs) + 1, status=RunStatus.PENDING, completed=0, total=config.count)
+        self.runs.append(run)
+        return run
+
+    def list_generation_runs(self) -> tuple[Run, ...]:
+        if self.list_generation_error is not None:
+            raise self.list_generation_error
+        return tuple(self.runs)
+
+    def get_generation_run(self, run_id: int) -> Run:
+        self.get_generation_calls.append(run_id)
+        if self.get_generation_error is not None:
+            raise self.get_generation_error
+        run = next((candidate for candidate in self.runs if candidate.id == run_id), None)
+        if run is None:
+            raise RunNotFoundError(f"Run {run_id} does not exist.")
+        return run
+
+    def list_project_board_items(self, *, run_id: int | None = None, provenance: Provenance | None = None) -> tuple[ProjectBoardItem, ...]:
+        self.list_items_run_ids.append(run_id)
+        self.list_items_provenances.append(provenance)
+        if self.list_items_error is not None:
+            raise self.list_items_error
+        return tuple(
+            item for item in self.items if (run_id is None or item.generation_run_id == run_id) and (provenance is None or item.provenance == provenance)
+        )
+
+    def stream_generation_run(self, run_id: int) -> Iterator[Run]:
+        self.stream_calls.append(run_id)
+        if self.stream_error is not None:
+            raise self.stream_error
+        return iter(self.stream_snapshots)
 
 
 def _client(service: _FakeTrainingService) -> TestClient:
@@ -528,9 +675,11 @@ def test_main_app_mounts_training_vertical_under_its_own_namespace() -> None:
         json={"title": "Add login", "description": "Users need to log in.", "item_type": "issue"},
     )
     triage_history = client.get("/training/api/triage")
+    generation = client.get("/training/api/generation")
 
     assert page.status_code == 200
     assert "Rubric" in page.text
+    assert "Generate" in page.text
     assert "Triage" in page.text
     assert api.status_code == 200
     assert api.json()["active_version"]["version_number"] == 1
@@ -540,6 +689,8 @@ def test_main_app_mounts_training_vertical_under_its_own_namespace() -> None:
     assert triage.json()["triage_result"]["id"] == 7
     assert triage_history.status_code == 200
     assert len(triage_history.json()["results"]) == 1
+    assert generation.status_code == 200
+    assert generation.json() == {"runs": [], "items": []}
 
 
 @pytest.mark.parametrize("path", ["/api/rubric/derive", "/api/rubric/versions/1/activate", "/api/triage"])
@@ -548,6 +699,185 @@ def test_training_actions_require_same_origin_guard(path: str) -> None:
     client = _client(service)
 
     response = client.post(path, headers={"Sec-Fetch-Site": "cross-site"})
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "cross_origin"
+
+
+def _parse_sse(text: str) -> list[tuple[str, dict[str, object]]]:
+    events: list[tuple[str, dict[str, object]]] = []
+    for block in text.strip().split("\n\n"):
+        lines = block.splitlines()
+        name = lines[0].removeprefix("event:").strip()
+        data = json.loads("\n".join(line.removeprefix("data:").strip() for line in lines[1:]))
+        events.append((name, data))
+    return events
+
+
+def test_training_page_includes_generate_view_and_script_uses_generation_api() -> None:
+    client = _client(_FakeTrainingService())
+
+    index = client.get("/")
+    script = client.get("/static/app.js")
+
+    assert index.status_code == 200
+    assert "Generate" in index.text
+    assert "Synthetic Project Board Items" in index.text
+    assert "Generated items" not in index.text
+    assert "sampling-count" in index.text or "generate-view" in index.text
+    assert script.status_code == 200
+    assert "api/generation" in script.text
+    assert "EventSource" in script.text
+    assert "generated-item" not in script.text
+    assert "visibleGenerationItems" in script.text
+
+
+def test_get_generation_returns_persisted_runs_and_items() -> None:
+    first = _run(1, status=RunStatus.COMPLETED, completed=1, total=1)
+    second = _run(2, status=RunStatus.FAILED, completed=1, total=2, error="strong model failed")
+    item = _item(11, run_id=1)
+    service = _FakeTrainingService()
+    service.runs = [first, second]
+    service.items = [item]
+
+    response = _client(service).get("/api/generation")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "runs": [_serialized_run(first), _serialized_run(second)],
+        "items": [_serialized_item(item)],
+    }
+    assert service.list_items_provenances == [Provenance.SYNTHETIC]
+
+
+def test_post_generation_runs_configures_sampling_and_starts_run() -> None:
+    service = _FakeTrainingService((_version(1, 1, active=True),))
+    service.next_run = _run(7, status=RunStatus.PENDING, completed=0, total=2)
+    client = _client(service)
+
+    rejected = client.post("/api/generation/runs", json=_sampling_payload(), headers={"Sec-Fetch-Site": "cross-site"})
+    accepted = client.post("/api/generation/runs", json=_sampling_payload(), headers={"Sec-Fetch-Site": "same-origin"})
+
+    assert rejected.status_code == 403
+    assert rejected.json()["error"]["code"] == "cross_origin"
+    assert accepted.status_code == 201
+    assert accepted.json() == {"run": _serialized_run(service.next_run)}
+    assert service.start_generation_calls == [
+        SamplingConfig(
+            count=2,
+            item_types={"user_story": 1},
+            topics=("onboarding",),
+            quality_profiles=(QualityProfile(targets={"Clarity": 8, "Scope": 4}),),
+        )
+    ]
+
+
+def test_generation_start_and_run_lookup_map_domain_errors_to_readable_envelopes() -> None:
+    service = _FakeTrainingService((_version(1, 1, active=True),))
+    client = _client(service)
+
+    service.start_generation_error = GenerationValidationError("Sampling count must be a positive whole number.")
+    invalid = client.post("/api/generation/runs", json=_sampling_payload())
+
+    service.start_generation_error = NoActiveRubricVersionError("No active Rubric Version is available for generation.")
+    no_active = client.post("/api/generation/runs", json=_sampling_payload())
+
+    service.get_generation_error = RunNotFoundError("Run 99 does not exist.")
+    missing = client.get("/api/generation/runs/99")
+
+    assert invalid.status_code == 400
+    assert invalid.json() == {
+        "error": {
+            "code": "invalid_sampling",
+            "message": "Sampling count must be a positive whole number.",
+            "hint": "Provide a positive count, an Item Type mix, at least one topic, and Quality Profiles matching the active Rubric Version dimensions.",
+        }
+    }
+    assert no_active.status_code == 409
+    assert no_active.json()["error"]["code"] == "no_active_rubric"
+    assert missing.status_code == 404
+    assert missing.json()["error"] == {
+        "code": "run_not_found",
+        "message": "Run 99 does not exist.",
+        "hint": "Refresh the generation Runs and try again.",
+    }
+
+
+def test_get_generation_run_returns_run_and_its_items() -> None:
+    run = _run(3, status=RunStatus.COMPLETED, completed=2, total=2)
+    item = _item(11, run_id=3)
+    other = _item(12, run_id=4)
+    service = _FakeTrainingService()
+    service.runs = [run]
+    service.items = [item, other]
+
+    response = _client(service).get("/api/generation/runs/3")
+
+    assert response.status_code == 200
+    assert response.json() == {"run": _serialized_run(run), "items": [_serialized_item(item)]}
+    assert service.get_generation_calls == [3]
+    assert service.list_items_run_ids == [3]
+    assert service.list_items_provenances == [Provenance.SYNTHETIC]
+
+
+def test_generation_stream_emits_progress_until_done() -> None:
+    pending = _run(3, status=RunStatus.PENDING, completed=0, total=2)
+    pending = replace(pending, started_at=None, finished_at=None)
+    running = _run(3, status=RunStatus.RUNNING, completed=1, total=2)
+    running = replace(running, started_at=_CREATED_AT, finished_at=None)
+    completed = _run(3, status=RunStatus.COMPLETED, completed=2, total=2)
+    service = _FakeTrainingService()
+    service.runs = [completed]
+    service.stream_snapshots = [pending, running, completed]
+
+    response = _client(service).get("/api/generation/runs/3/stream")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = _parse_sse(response.text)
+    assert [name for name, _ in events] == ["progress", "progress", "progress", "done"]
+    assert [data["run"]["status"] for name, data in events if name == "progress"] == ["pending", "running", "completed"]
+    assert [data["run"]["progress"]["completed"] for name, data in events if name == "progress"] == [0, 1, 2]
+    assert events[-1][1] == {"run": _serialized_run(completed)}
+    assert service.stream_calls == [3]
+
+
+def test_generation_stream_emits_failed_event_with_persisted_readable_error() -> None:
+    running = replace(_run(3, status=RunStatus.RUNNING, completed=1, total=2), started_at=_CREATED_AT, finished_at=None)
+    failed = _run(3, status=RunStatus.FAILED, completed=1, total=2, error="provider unavailable")
+    service = _FakeTrainingService()
+    service.runs = [failed]
+    service.stream_snapshots = [running, failed]
+
+    response = _client(service).get("/api/generation/runs/3/stream")
+
+    assert response.status_code == 200
+    events = _parse_sse(response.text)
+    assert [name for name, _ in events] == ["progress", "progress", "failed"]
+    failed_event = events[-1][1]
+    assert failed_event["run"] == _serialized_run(failed)
+    assert failed_event["error"] == {
+        "code": "generation_failed",
+        "message": "provider unavailable",
+        "hint": "",
+    }
+
+
+def test_generation_stream_maps_unknown_run_before_streaming() -> None:
+    service = _FakeTrainingService()
+    service.stream_error = RunNotFoundError("Run 99 does not exist.")
+
+    response = _client(service).get("/api/generation/runs/99/stream")
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "run_not_found"
+
+
+def test_generation_stream_rejects_cross_site_requests() -> None:
+    service = _FakeTrainingService()
+    service.runs = [_run(3)]
+
+    response = _client(service).get("/api/generation/runs/3/stream", headers={"Sec-Fetch-Site": "cross-site"})
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "cross_origin"

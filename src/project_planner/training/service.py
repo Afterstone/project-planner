@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any, cast
 
 from sqlalchemy import select
@@ -13,22 +15,33 @@ from project_planner.judge_rules import JudgeRuleSet, load_rule_set
 from project_planner.llm import LLMConfigError
 from project_planner.llm_response import LLMResponseError
 from project_planner.training.db import (
+    ProjectBoardItemRow,
     RubricDimensionRow,
     RubricVersionRow,
+    RunRow,
     TrainingDatabase,
     TriageDimensionResultRow,
     TriageResultRow,
 )
 from project_planner.training.errors import (
+    GenerationValidationError,
     NoActiveRubricVersionError,
     RubricValidationError,
     RubricVersionNotFoundError,
+    RunNotFoundError,
     TriageResultNotFoundError,
 )
+from project_planner.training.generator import GenerationRequest, SyntheticItemContent, SyntheticItemGenerator
 from project_planner.training.models import (
     BASELINE_TRIAGER_ARTIFACT,
+    GENERATION_RUN_KIND,
+    ProjectBoardItem,
+    Provenance,
+    QualityProfile,
     RubricDimension,
     RubricVersion,
+    Run,
+    RunStatus,
     TriageDimensionResult,
     TriageEvaluation,
     TriageItem,
@@ -38,16 +51,22 @@ from project_planner.training.models import (
     validate_evaluation_against_rubric,
 )
 from project_planner.training.rubric_model import RubricDeriver
+from project_planner.training.sampling import GenerationTarget, SamplingConfig, SamplingStrategy, StratifiedSamplingStrategy
 from project_planner.training.triager import Triager
 
 __all__ = ["TrainingService"]
 
+_RUN_POLL_INTERVAL = 0.02
 _VERSION_ID = cast(Any, RubricVersionRow.id)
 _VERSION_NUMBER = cast(Any, RubricVersionRow.version_number)
 _VERSION_ACTIVE = cast(Any, RubricVersionRow.is_active)
 _VERSION_DIMENSIONS = cast(Any, RubricVersionRow.dimensions)
 _TRIAGE_ID = cast(Any, TriageResultRow.id)
 _TRIAGE_DIMENSIONS = cast(Any, TriageResultRow.dimensions)
+_RUN_ID = cast(Any, RunRow.id)
+_ITEM_ID = cast(Any, ProjectBoardItemRow.id)
+_ITEM_RUN_ID = cast(Any, ProjectBoardItemRow.generation_run_id)
+_ITEM_PROVENANCE = cast(Any, ProjectBoardItemRow.provenance)
 
 
 def _persisted_id(row_id: int | None, *, label: str) -> int:
@@ -88,12 +107,67 @@ def _triage_from_row(row: TriageResultRow) -> TriageResult:
     )
 
 
+def _run_from_row(row: RunRow) -> Run:
+    return Run(
+        id=_persisted_id(row.id, label="Run"),
+        kind=row.kind,
+        status=RunStatus(row.status),
+        completed=row.completed,
+        total=row.total,
+        error=row.error,
+        config=dict(row.config),
+        rubric_version_id=row.rubric_version_id,
+        created_at=row.created_at,
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+    )
+
+
+def _item_from_row(row: ProjectBoardItemRow) -> ProjectBoardItem:
+    profile = None if row.target_scores is None else QualityProfile(targets=row.target_scores)
+    return ProjectBoardItem(
+        id=_persisted_id(row.id, label="Project Board Item"),
+        item_type=row.item_type,
+        title=row.title,
+        description=row.description,
+        provenance=Provenance(row.provenance),
+        provenance_metadata=dict(row.provenance_metadata),
+        rubric_version_id=row.rubric_version_id,
+        target_quality_profile=profile,
+        generation_run_id=row.generation_run_id,
+        created_at=row.created_at,
+    )
+
+
+def _readable_run_error(exc: Exception) -> str:
+    message = str(exc).strip()
+    return message or f"{type(exc).__name__}: generation failed."
+
+
+def _require_run(session: Session, run_id: int) -> RunRow:
+    row = session.scalars(select(RunRow).where(_RUN_ID == run_id)).first()
+    if row is None:
+        raise RunNotFoundError(f"Run {run_id} does not exist.")
+    return row
+
+
 class _UnconfiguredTriager:
     """Triager used when a direct service caller does not inject the configured role."""
 
     def evaluate(self, item: TriageItem, rubric_version: RubricVersion) -> TriageEvaluation:
         raise LLMConfigError(
             "Triager LLM role: LLM_TRIAGER_MODEL is not set. Build the training service through TrainingAssembly with the Triager role configured."
+        )
+
+
+class _UnconfiguredGenerator:
+    """Strong generation collaborator used when a direct service caller omitted one."""
+
+    model_name = "<unset>"
+
+    def generate(self, request: GenerationRequest) -> SyntheticItemContent:
+        raise LLMConfigError(
+            "Strong LLM role: LLM_STRONG_MODEL is not set. Build the training service through TrainingAssembly with the strong role configured."
         )
 
 
@@ -106,18 +180,22 @@ class TrainingService:
     call never alters the active **Rubric Version**.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - constructor collects the vertical's collaborators
         self,
         *,
         database_url: str,
         rubric_deriver: RubricDeriver,
         rules_loader: Callable[[], JudgeRuleSet] = load_rule_set,
         triager: Triager | None = None,
+        generator: SyntheticItemGenerator | None = None,
+        sampling_strategy: SamplingStrategy | None = None,
     ) -> None:
         self._database = TrainingDatabase(database_url)
         self._rubric_deriver = rubric_deriver
         self._rules_loader = rules_loader
         self._triager: Triager = triager or _UnconfiguredTriager()
+        self._generator: SyntheticItemGenerator = generator or _UnconfiguredGenerator()
+        self._sampling_strategy: SamplingStrategy = sampling_strategy or StratifiedSamplingStrategy()
 
     def close(self) -> None:
         """Release database connections held by the service."""
@@ -194,6 +272,186 @@ class TrainingService:
         with self._database.session() as session:
             rows = session.scalars(select(TriageResultRow).options(selectinload(_TRIAGE_DIMENSIONS)).order_by(_TRIAGE_ID)).all()
             return tuple(_triage_from_row(row) for row in rows)
+
+    def start_generation(self, config: SamplingConfig) -> Run:
+        """Persist a generation **Run**, start it in-process, and return its initial snapshot."""
+        rubric_version = self.get_active_rubric_version()
+        if rubric_version is None:
+            raise NoActiveRubricVersionError("No active Rubric Version is available for generation.")
+        config.validate_against(rubric_version)
+        targets = tuple(self._sampling_strategy.sample(rubric_version, config))
+        if len(targets) != config.count:
+            raise GenerationValidationError(f"Sampling Strategy returned {len(targets)} targets for a requested count of {config.count}.")
+        with self._database.session() as session:
+            row = RunRow(
+                kind=GENERATION_RUN_KIND,
+                status=RunStatus.PENDING,
+                total=len(targets),
+                completed=0,
+                config=config.to_dict(),
+                rubric_version_id=rubric_version.id,
+                created_at=utc_now(),
+            )
+            session.add(row)
+            session.flush()
+            run_id = _persisted_id(row.id, label="Run")
+            session.commit()
+            run = _run_from_row(row)
+        worker = threading.Thread(
+            target=self._execute_generation_run,
+            args=(run_id, rubric_version, targets, config),
+            name=f"project-planner-generation-{run_id}",
+            daemon=True,
+        )
+        worker.start()
+        return run
+
+    def get_generation_run(self, run_id: int) -> Run:
+        """Return one persisted **Run** by id."""
+        with self._database.session() as session:
+            return _run_from_row(_require_run(session, run_id))
+
+    def list_generation_runs(self) -> tuple[Run, ...]:
+        """Return every persisted **Run** ordered from oldest to newest."""
+        with self._database.session() as session:
+            rows = session.scalars(select(RunRow).order_by(_RUN_ID)).all()
+            return tuple(_run_from_row(row) for row in rows)
+
+    def list_project_board_items(
+        self,
+        *,
+        run_id: int | None = None,
+        provenance: Provenance | None = None,
+    ) -> tuple[ProjectBoardItem, ...]:
+        """Return persisted **Project Board Items**, optionally filtered by **Run** or **Provenance**."""
+        with self._database.session() as session:
+            statement = select(ProjectBoardItemRow).order_by(_ITEM_ID)
+            if run_id is not None:
+                statement = statement.where(_ITEM_RUN_ID == run_id)
+            if provenance is not None:
+                statement = statement.where(_ITEM_PROVENANCE == provenance)
+            rows = session.scalars(statement).all()
+            return tuple(_item_from_row(row) for row in rows)
+
+    def stream_generation_run(self, run_id: int) -> Iterator[Run]:
+        """Yield **Run** snapshots from the current persisted state until it is terminal."""
+        initial = self.get_generation_run(run_id)
+
+        def _stream() -> Iterator[Run]:
+            current = initial
+            yield current
+            while not current.is_terminal:
+                time.sleep(_RUN_POLL_INTERVAL)
+                updated = self.get_generation_run(run_id)
+                if updated != current:
+                    current = updated
+                    yield current
+
+        return _stream()
+
+    def wait_for_generation_run(self, run_id: int, *, timeout: float = 10.0) -> Run:
+        """Wait for a **Run** to reach a terminal status, returning its final snapshot."""
+        deadline = time.monotonic() + timeout
+        current = self.get_generation_run(run_id)
+        while not current.is_terminal:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Run {run_id} did not finish within {timeout} seconds.")
+            time.sleep(_RUN_POLL_INTERVAL)
+            current = self.get_generation_run(run_id)
+        return current
+
+    def _execute_generation_run(
+        self,
+        run_id: int,
+        rubric_version: RubricVersion,
+        targets: Sequence[GenerationTarget],
+        config: SamplingConfig,
+    ) -> None:
+        try:
+            self._mark_run_running(run_id)
+            for target in targets:
+                request = GenerationRequest(rubric_version=rubric_version, target=target)
+                content = self._validated_synthetic_content(self._generator.generate(request))
+                self._persist_synthetic_item(run_id=run_id, request=request, content=content, config=config)
+        except Exception as exc:
+            self._fail_run(run_id, _readable_run_error(exc))
+        else:
+            self._complete_run(run_id)
+
+    @staticmethod
+    def _validated_synthetic_content(content: object) -> SyntheticItemContent:
+        if not isinstance(content, SyntheticItemContent):
+            raise LLMResponseError(f"The strong generation model returned an invalid Synthetic Project Board Item: {type(content).__name__}.")
+        return content
+
+    def _mark_run_running(self, run_id: int) -> None:
+        with self._database.session() as session:
+            row = _require_run(session, run_id)
+            row.status = RunStatus.RUNNING
+            row.started_at = utc_now()
+            session.commit()
+
+    def _complete_run(self, run_id: int) -> None:
+        with self._database.session() as session:
+            row = _require_run(session, run_id)
+            row.status = RunStatus.COMPLETED
+            row.completed = row.total
+            row.error = None
+            row.finished_at = utc_now()
+            session.commit()
+
+    def _fail_run(self, run_id: int, error: str) -> None:
+        with self._database.session() as session:
+            row = session.scalars(select(RunRow).where(_RUN_ID == run_id)).first()
+            if row is None:
+                return
+            row.status = RunStatus.FAILED
+            row.error = error
+            row.finished_at = utc_now()
+            session.commit()
+
+    def _persist_synthetic_item(
+        self,
+        *,
+        run_id: int,
+        request: GenerationRequest,
+        content: SyntheticItemContent,
+        config: SamplingConfig,
+    ) -> None:
+        target = request.target
+        strategy_name = getattr(self._sampling_strategy, "name", type(self._sampling_strategy).__name__)
+        sampling_context: dict[str, Any] = {
+            "strategy": strategy_name,
+            "run_id": run_id,
+            "config": config.to_dict(),
+            "target": {
+                "item_type": target.item_type,
+                "topic": target.topic,
+                "quality_profile": target.quality_profile.to_dict(),
+            },
+        }
+        metadata: dict[str, Any] = {
+            "generator_model": self._generator.model_name,
+            "sampling_context": sampling_context,
+        }
+        with self._database.session() as session:
+            run_row = _require_run(session, run_id)
+            session.add(
+                ProjectBoardItemRow(
+                    item_type=target.item_type,
+                    title=content.title,
+                    description=content.description,
+                    provenance=Provenance.SYNTHETIC,
+                    provenance_metadata=metadata,
+                    rubric_version_id=request.rubric_version.id,
+                    target_scores=dict(target.quality_profile.targets),
+                    target_aggregate_score=target.quality_profile.aggregate_target,
+                    generation_run_id=run_id,
+                    created_at=utc_now(),
+                )
+            )
+            run_row.completed += 1
+            session.commit()
 
     def _persist_triage(self, item: TriageItem, rubric_version_id: int, evaluation: TriageEvaluation) -> TriageResult:
         with self._database.session() as session:

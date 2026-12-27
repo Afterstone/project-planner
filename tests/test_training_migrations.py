@@ -10,11 +10,12 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import Enum, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
-from project_planner.training import Provenance, TrainingDatabase, upgrade_database
+from project_planner.training import Provenance, RunStatus, TrainingDatabase, upgrade_database
 from project_planner.training.db import (
     ProjectBoardItemRow,
     RubricDimensionRow,
     RubricVersionRow,
+    RunRow,
     TriageDimensionResultRow,
     TriageResultRow,
     alembic_config,
@@ -39,6 +40,7 @@ def test_upgrade_database_initializes_empty_sqlite_database_to_head(tmp_path: Pa
             "rubric_versions",
             "rubric_dimensions",
             "project_board_items",
+            "runs",
             "triage_results",
             "triage_dimension_results",
             "alembic_version",
@@ -49,7 +51,33 @@ def test_upgrade_database_initializes_empty_sqlite_database_to_head(tmp_path: Pa
         dimension_columns = {column["name"] for column in inspector.get_columns("rubric_dimensions")}
         assert {"id", "rubric_version_id", "position", "name", "descriptor", "anchors"} <= dimension_columns
         item_columns = {column["name"] for column in inspector.get_columns("project_board_items")}
-        assert {"id", "item_type", "title", "description", "provenance", "provenance_metadata", "rubric_version_id", "created_at"} <= item_columns
+        assert {
+            "id",
+            "item_type",
+            "title",
+            "description",
+            "provenance",
+            "provenance_metadata",
+            "rubric_version_id",
+            "target_scores",
+            "target_aggregate_score",
+            "generation_run_id",
+            "created_at",
+        } <= item_columns
+        run_columns = {column["name"] for column in inspector.get_columns("runs")}
+        assert {
+            "id",
+            "kind",
+            "status",
+            "total",
+            "completed",
+            "error",
+            "config",
+            "rubric_version_id",
+            "created_at",
+            "started_at",
+            "finished_at",
+        } <= run_columns
         triage_columns = {column["name"] for column in inspector.get_columns("triage_results")}
         assert {"id", "title", "description", "item_type", "rubric_version_id", "artifact_ref", "format_adherence", "created_at"} <= triage_columns
         triage_dimension_columns = {column["name"] for column in inspector.get_columns("triage_dimension_results")}
@@ -59,6 +87,8 @@ def test_upgrade_database_initializes_empty_sqlite_database_to_head(tmp_path: Pa
         assert any(key["referred_table"] == "rubric_versions" for key in foreign_keys)
         assert any(key["referred_table"] == "rubric_versions" for key in inspector.get_foreign_keys("triage_results"))
         assert any(key["referred_table"] == "triage_results" for key in inspector.get_foreign_keys("triage_dimension_results"))
+        assert any(key["referred_table"] == "rubric_versions" for key in inspector.get_foreign_keys("runs"))
+        assert any(key["referred_table"] == "runs" for key in inspector.get_foreign_keys("project_board_items"))
 
         with database.engine.connect() as connection:
             context = MigrationContext.configure(connection)
@@ -186,7 +216,72 @@ def test_upgrade_database_is_idempotent(tmp_path: Path) -> None:
     upgrade_database(url)
 
     with TrainingDatabase(url, migrate=False) as database:
-        assert {"rubric_versions", "rubric_dimensions", "project_board_items", "triage_results", "triage_dimension_results"} <= database.table_names()
+        assert {"rubric_versions", "rubric_dimensions", "project_board_items", "runs", "triage_results", "triage_dimension_results"} <= database.table_names()
+
+
+def test_generation_run_and_synthetic_item_target_metadata_schema(tmp_path: Path) -> None:
+    url = _url(tmp_path)
+    upgrade_database(url)
+    with TrainingDatabase(url, migrate=False) as database, database.session() as session:
+        rubric_version = RubricVersionRow(version_number=1, is_active=True)
+        session.add(rubric_version)
+        session.flush()
+        run = RunRow(
+            kind="generation",
+            status=RunStatus.RUNNING,
+            total=2,
+            completed=1,
+            config={"count": 2, "items": []},
+            rubric_version_id=rubric_version.id,
+        )
+        session.add(run)
+        session.flush()
+        item = ProjectBoardItemRow(
+            item_type="user_story",
+            title="Synthetic item",
+            description="Generated.",
+            provenance=Provenance.SYNTHETIC,
+            provenance_metadata={"generator_model": "strong-model", "sampling_context": {"strategy": "stratified"}},
+            rubric_version_id=rubric_version.id,
+            target_scores={"Clarity": 8, "Scope": 4},
+            target_aggregate_score=6.0,
+            generation_run_id=run.id,
+        )
+        session.add(item)
+        session.commit()
+
+        assert item.generation_run_id == run.id
+        assert item.target_scores == {"Clarity": 8, "Scope": 4}
+        assert item.target_aggregate_score == 6.0
+        assert run.status is RunStatus.RUNNING
+
+        session.add(
+            ProjectBoardItemRow(
+                item_type="issue",
+                title="Orphaned synthetic item",
+                description="Generated.",
+                provenance=Provenance.SYNTHETIC,
+                provenance_metadata={},
+                generation_run_id=999,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+        session.add(
+            RunRow(
+                kind="generation",
+                status=RunStatus.RUNNING,
+                total=1,
+                completed=2,
+                config={},
+                rubric_version_id=rubric_version.id,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
 
 
 def test_triage_tables_enforce_rubric_reference_score_range_and_cascade_dimensions(tmp_path: Path) -> None:

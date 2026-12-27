@@ -4,13 +4,28 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
-from project_planner.training import RubricDimension, RubricVersion, TriageDimensionResult, TriageItem, TriageResult
+from project_planner.training import (
+    ProjectBoardItem,
+    QualityProfile,
+    RubricDimension,
+    RubricVersion,
+    Run,
+    SamplingConfig,
+    TriageDimensionResult,
+    TriageItem,
+    TriageResult,
+)
 
 __all__ = [
     "CreateRubricVersionRequest",
+    "QualityProfileRequest",
     "RubricDimensionPayload",
+    "SamplingConfigRequest",
     "TriageItemRequest",
+    "serialize_project_board_item",
+    "serialize_quality_profile",
     "serialize_rubric_version",
+    "serialize_run",
     "serialize_triage_dimension_result",
     "serialize_triage_result",
 ]
@@ -81,3 +96,67 @@ class TriageItemRequest(BaseModel):
 
     def to_item(self) -> TriageItem:
         return TriageItem(title=self.title, description=self.description, item_type=self.item_type)
+
+
+def serialize_quality_profile(profile: QualityProfile) -> dict[str, object]:
+    """Serialize a **Quality Profile** with its derived aggregate target."""
+    return profile.to_dict()
+
+
+def serialize_project_board_item(item: ProjectBoardItem) -> dict[str, object]:
+    """Serialize a persisted **Project Board Item** for the training web API."""
+    profile = item.target_quality_profile
+    return {
+        "id": item.id,
+        "item_type": item.item_type,
+        "title": item.title,
+        "description": item.description,
+        "provenance": item.provenance.value,
+        "provenance_metadata": dict(item.provenance_metadata),
+        "rubric_version_id": item.rubric_version_id,
+        "target_quality_profile": None if profile is None else serialize_quality_profile(profile),
+        "generation_run_id": item.generation_run_id,
+        "created_at": item.created_at.isoformat(),
+    }
+
+
+def serialize_run(run: Run) -> dict[str, object]:
+    """Serialize a persisted **Run** with status, progress, timestamps, and errors."""
+    return {
+        "id": run.id,
+        "kind": run.kind,
+        "status": run.status.value,
+        "progress": {"completed": run.completed, "total": run.total},
+        "error": run.error,
+        "config": dict(run.config),
+        "rubric_version_id": run.rubric_version_id,
+        "created_at": run.created_at.isoformat(),
+        "started_at": None if run.started_at is None else run.started_at.isoformat(),
+        "finished_at": None if run.finished_at is None else run.finished_at.isoformat(),
+    }
+
+
+class QualityProfileRequest(BaseModel):
+    """One **Quality Profile** submitted from the Generate/grade view."""
+
+    targets: dict[str, int]
+
+    def to_profile(self) -> QualityProfile:
+        return QualityProfile(targets=self.targets)
+
+
+class SamplingConfigRequest(BaseModel):
+    """Payload for configuring a generation **Run**."""
+
+    count: int
+    item_types: dict[str, int]
+    topics: list[str]
+    quality_profiles: list[QualityProfileRequest]
+
+    def to_config(self) -> SamplingConfig:
+        return SamplingConfig(
+            count=self.count,
+            item_types=self.item_types,
+            topics=tuple(self.topics),
+            quality_profiles=tuple(profile.to_profile() for profile in self.quality_profiles),
+        )

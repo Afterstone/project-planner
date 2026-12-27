@@ -353,6 +353,128 @@ textarea {
   margin: 0.45rem 0 0;
 }
 
+.sampling-form {
+  display: grid;
+  gap: 0.9rem;
+  margin-top: 0.9rem;
+}
+
+.sampling-grid {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(260px, 2fr);
+  gap: 0.75rem;
+}
+
+.sampling-fieldset {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem 1rem 1rem;
+  margin: 0;
+  display: grid;
+  gap: 0.65rem;
+}
+
+.sampling-fieldset legend {
+  padding: 0 0.35rem;
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.mix-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.mix-field {
+  gap: 0.35rem;
+}
+
+.field-hint {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 0.8rem;
+}
+
+.profile-list {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.profile-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.8rem 1rem;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.profile-scores {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 0.55rem;
+}
+
+.profile-aggregate {
+  margin: 0;
+}
+
+.run-panel {
+  margin-top: 0.9rem;
+}
+
+.run-progress {
+  height: 0.65rem;
+  border-radius: 999px;
+  background: #e8edf3;
+  overflow: hidden;
+  margin-top: 0.55rem;
+}
+
+.run-progress-bar {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.run-error {
+  margin-top: 0.75rem;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  border-radius: 8px;
+  padding: 0.6rem 0.75rem;
+}
+
+.generation-items {
+  display: grid;
+  gap: 0.9rem;
+  margin-top: 0.9rem;
+}
+
+.synthetic-item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.synthetic-item h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.synthetic-description {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.synthetic-meta {
+  font-size: 0.85rem;
+}
+
 @media (max-width: 720px) {
   .topbar,
   .toolbar-panel,
@@ -362,7 +484,9 @@ textarea {
   }
 
   .editor-grid,
-  .anchor-grid {
+  .anchor-grid,
+  .sampling-grid,
+  .mix-grid {
     grid-template-columns: 1fr;
   }
 }

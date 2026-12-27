@@ -57,7 +57,7 @@ A reasoned description of what makes a **Project Board Item** high quality, expr
 _Avoid_: judge rules, criteria (bare)
 
 **Rubric Version**:
-An immutable snapshot of a **Rubric**. Generated items, grades, and triage results reference the **Rubric Version** they were produced with.
+An immutable snapshot of a **Rubric**. **Synthetic Project Board Items**, grades, and triage results reference the **Rubric Version** they were produced with.
 _Avoid_: rubric (when version matters)
 
 **Grading**:
