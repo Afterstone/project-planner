@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import pytest
 from rubric_dimension_helpers import dimension
 
+from project_planner.llm_response import LLMResponseError
 from project_planner.training import (
     DEFAULT_TARGET_GRADE_TOLERANCE,
     GradingDimensionResult,
@@ -58,10 +59,7 @@ def _grading(scores: tuple[int, ...] = (8, 6), *, format_adherence: bool | None 
         item_id=11,
         rubric_version_id=1,
         grading_run_id=2,
-        dimensions=tuple(
-            GradingDimensionResult(name=name, score=score, feedback=f"{name} feedback.")
-            for name, score in zip(names, scores, strict=True)
-        ),
+        dimensions=tuple(GradingDimensionResult(name=name, score=score, feedback=f"{name} feedback.") for name, score in zip(names, scores, strict=True)),
         format_adherence=format_adherence,
         created_at=_CREATED_AT,
     )
@@ -105,13 +103,13 @@ def test_validate_grading_evaluation_requires_every_rubric_dimension_and_format_
     assert [result.name for result in validated.dimensions] == ["Clarity", "Scope"]
     assert validated.format_adherence is False
 
-    with pytest.raises(Exception, match="one result for each"):
+    with pytest.raises(LLMResponseError, match="one result for each"):
         validate_grading_evaluation_against_rubric(
             GradingEvaluation(dimensions=(GradingDimensionResult(name="Other", score=5, feedback="Wrong."),)),
             item_type="issue",
             rubric_version=rubric,
         )
-    with pytest.raises(Exception, match="Format Adherence"):
+    with pytest.raises(LLMResponseError, match="Format Adherence"):
         validate_grading_evaluation_against_rubric(
             GradingEvaluation(
                 dimensions=(GradingDimensionResult(name="Clarity", score=5, feedback="Okay."),),
@@ -120,7 +118,7 @@ def test_validate_grading_evaluation_requires_every_rubric_dimension_and_format_
             item_type="user_story",
             rubric_version=_rubric("Clarity"),
         )
-    with pytest.raises(Exception, match="no expected writing form"):
+    with pytest.raises(LLMResponseError, match="no expected writing form"):
         validate_grading_evaluation_against_rubric(
             GradingEvaluation(
                 dimensions=(GradingDimensionResult(name="Clarity", score=5, feedback="Okay."),),

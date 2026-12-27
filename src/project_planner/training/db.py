@@ -131,7 +131,7 @@ class RunRow(SQLModel, table=True):
     completed: int = 0
     error: str | None = Field(default=None)
     config: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
-    rubric_version_id: int = Field(foreign_key="rubric_versions.id", index=True)
+    rubric_version_id: int | None = Field(default=None, foreign_key="rubric_versions.id", index=True)
     created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
     started_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     finished_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))

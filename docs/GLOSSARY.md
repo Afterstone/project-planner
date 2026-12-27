@@ -32,6 +32,10 @@ _Avoid_: story type
 The generation target for a **Synthetic Project Board Item**: a 1–10 target score for each **Rubric** dimension, with an aggregate target derived from them.
 _Avoid_: slider, scorecard
 
+**Quality Band**:
+A coarse bucket derived from a **Grading** aggregate score: low (below 4), medium (4 to below 8), or high (8 to 10), used to browse and filter the **Dataset**.
+_Avoid_: score tier, quality level
+
 **Sampling Strategy**:
 The rule that chooses the targets for generating **Synthetic Project Board Items**, such as a **Quality Profile**, **Item Type**, and topic.
 _Avoid_: generation strategy, generator
@@ -63,6 +67,10 @@ _Avoid_: rubric (when version matters)
 **Grading**:
 The strong model's evaluation of a **Project Board Item** against a **Rubric Version**, producing a 1–10 score and feedback for each **Rubric** dimension and a **Format Adherence** diagnostic. It supplies the label for a **Training Example**.
 _Avoid_: triage, assessment (bare)
+
+**Target–grade disagreement**:
+When a **Synthetic Project Board Item**'s independent **Grading** aggregate differs from its requested **Quality Profile** aggregate target by more than a tolerance (default 1.0), shown and filterable in the **Dataset**.
+_Avoid_: drift, mismatch
 
 **LLM Role**:
 A named model configuration used by the synthetic training vertical: the strong role for **Rubric** discovery, **Synthetic Project Board Item** generation, and **Grading**, and the **Triager** role for **Triage**. Existing review and refinement use the shared default LLM configuration instead.

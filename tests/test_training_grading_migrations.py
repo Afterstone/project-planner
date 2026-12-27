@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 
-from project_planner.training import Provenance, RunStatus, TrainingDatabase, upgrade_database
+from project_planner.training import GRADING_RUN_KIND, Provenance, RunStatus, TrainingDatabase, upgrade_database
 from project_planner.training.db import (
     GradingDimensionResultRow,
     GradingResultRow,
@@ -52,6 +52,8 @@ def test_upgrade_database_creates_grading_tables_with_constraints(tmp_path: Path
         assert any(key["referred_table"] == "project_board_items" for key in inspector.get_foreign_keys("grading_results"))
         assert any(key["referred_table"] == "rubric_versions" for key in inspector.get_foreign_keys("grading_results"))
         assert any(key["referred_table"] == "runs" for key in inspector.get_foreign_keys("grading_results"))
+        runs_rubric_column = next(column for column in inspector.get_columns("runs") if column["name"] == "rubric_version_id")
+        assert runs_rubric_column["nullable"] is True
         assert any(key["referred_table"] == "grading_results" for key in inspector.get_foreign_keys("grading_dimension_results"))
 
 
@@ -60,7 +62,7 @@ def test_grading_schema_rejects_duplicate_item_grade_and_out_of_range_scores(tmp
     upgrade_database(url)
     with TrainingDatabase(url, migrate=False) as database, database.session() as session:
         item, rubric_version = _seed_gradeable(session)
-        run = RunRow(kind="grading", status=RunStatus.RUNNING, total=1, config={}, rubric_version_id=rubric_version.id)
+        run = RunRow(kind=GRADING_RUN_KIND, status=RunStatus.RUNNING, total=1, config={}, rubric_version_id=rubric_version.id)
         session.add(run)
         session.flush()
         grading = GradingResultRow(

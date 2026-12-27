@@ -19,6 +19,9 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    with op.batch_alter_table("runs") as batch_op:
+        batch_op.alter_column("rubric_version_id", existing_type=sa.Integer(), nullable=True)
+
     op.create_table(
         "grading_results",
         sa.Column("id", sa.Integer(), primary_key=True),
@@ -54,6 +57,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("DELETE FROM runs WHERE kind = 'grading' AND rubric_version_id IS NULL")
     op.drop_index("ix_grading_dimension_results_grading_result_id", table_name="grading_dimension_results")
     op.drop_table("grading_dimension_results")
 
@@ -61,3 +65,6 @@ def downgrade() -> None:
     op.drop_index("ix_grading_results_rubric_version_id", table_name="grading_results")
     op.drop_index("ix_grading_results_item_id", table_name="grading_results")
     op.drop_table("grading_results")
+
+    with op.batch_alter_table("runs") as batch_op:
+        batch_op.alter_column("rubric_version_id", existing_type=sa.Integer(), nullable=False)

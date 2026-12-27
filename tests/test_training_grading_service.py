@@ -10,6 +10,7 @@ from rubric_dimension_helpers import dimension
 
 from project_planner.judge_rules import JudgeRuleSet
 from project_planner.training import (
+    GRADING_RUN_KIND,
     GenerationRequest,
     GradingDimensionResult,
     GradingEvaluation,
@@ -26,7 +27,7 @@ from project_planner.training import (
     TrainingExample,
     TrainingService,
 )
-from project_planner.training.db import TrainingDatabase
+from project_planner.training.db import ProjectBoardItemRow, TrainingDatabase
 
 
 class _NoopDeriver:
@@ -129,10 +130,7 @@ def _sampling_config(
         count=count,
         item_types=item_types or {"user_story": 1, "bug": 1},
         topics=("onboarding",),
-        quality_profiles=quality_profiles
-        or (
-            QualityProfile(targets={"Clarity": 8, "Scope": 4}),
-        ),
+        quality_profiles=quality_profiles or (QualityProfile(targets={"Clarity": 8, "Scope": 4}),),
     )
 
 
@@ -155,7 +153,7 @@ def test_grading_run_processes_ungraded_items_against_each_item_rubric_and_persi
     finished = service.wait_for_grading_run(started.id, timeout=5)
 
     assert finished.status == RunStatus.COMPLETED
-    assert finished.kind == "grading"
+    assert finished.kind == GRADING_RUN_KIND
     assert finished.completed == finished.total == 2
     assert finished.error is None
     assert finished.created_at is not None
@@ -163,7 +161,7 @@ def test_grading_run_processes_ungraded_items_against_each_item_rubric_and_persi
     assert finished.finished_at is not None
     assert finished.started_at >= finished.created_at
     assert finished.finished_at >= finished.started_at
-    assert finished.rubric_version_id == second_rubric.id
+    assert finished.rubric_version_id == first_rubric.id
     assert finished.config["item_ids"] == [item.id for item in items]
     assert [call[0].id for call in grader.calls] == [item.id for item in items]
     assert [call[1].id for call in grader.calls] == [first_rubric.id, first_rubric.id]
@@ -351,6 +349,7 @@ def test_dataset_browses_graded_synthetic_items_with_filters_and_target_grade_di
     }
     finished = service.wait_for_grading_run(service.start_grading().id, timeout=5)
     assert finished.status == RunStatus.COMPLETED
+    assert finished.rubric_version_id is None
 
     dataset = service.list_dataset()
 
@@ -397,8 +396,6 @@ def test_list_dataset_only_returns_graded_synthetic_items_and_orders_by_item_id(
     _activate_rubric(service)
     items = _generate_items(service, _sampling_config(2, item_types={"user_story": 1}))
     with TrainingDatabase(f"sqlite:///{tmp_path / 'training.db'}", migrate=False) as database, database.session() as session:
-        from project_planner.training.db import ProjectBoardItemRow
-
         session.add(
             ProjectBoardItemRow(
                 item_type="issue",
@@ -415,4 +412,3 @@ def test_list_dataset_only_returns_graded_synthetic_items_and_orders_by_item_id(
 
     service.wait_for_grading_run(service.start_grading().id, timeout=5)
     assert [example.item.id for example in service.list_dataset()] == sorted(item.id for item in items)
-

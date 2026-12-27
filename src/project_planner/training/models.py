@@ -60,8 +60,8 @@ BASELINE_TRIAGER_ARTIFACT = "baseline"
 GENERATION_RUN_KIND = "generation"
 GRADING_RUN_KIND = "grading"
 DEFAULT_TARGET_GRADE_TOLERANCE = 1.0
-LOW_BAND_UPPER_BOUND = 4.0
-MEDIUM_BAND_UPPER_BOUND = 8.0
+LOW_BAND_EXCLUSIVE_UPPER_BOUND = 4.0
+MEDIUM_BAND_EXCLUSIVE_UPPER_BOUND = 8.0
 EXPECTED_WRITING_FORMS: Mapping[str, str] = MappingProxyType({"user_story": "User Story"})
 
 
@@ -148,7 +148,7 @@ class Run:
     total: int
     error: str | None
     config: Mapping[str, Any]
-    rubric_version_id: int
+    rubric_version_id: int | None
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
@@ -306,6 +306,49 @@ class TriageItem:
         object.__setattr__(self, "item_type", normalize_item_type(self.item_type))
 
 
+def _clean_scored_dimension_fields(
+    *,
+    name: object,
+    score: object,
+    feedback: object,
+    label: str,
+    error: type[TrainingError],
+) -> tuple[str, str]:
+    cleaned_name = clean_text(name, field=f"{label} dimension name", error=error)
+    if isinstance(score, bool) or not isinstance(score, int):
+        raise error(f"{label} score for {cleaned_name!r} must be an integer from {MIN_SCORE} to {MAX_SCORE}.")
+    if not MIN_SCORE <= score <= MAX_SCORE:
+        raise error(f"{label} score for {cleaned_name!r} must be between {MIN_SCORE} and {MAX_SCORE}, got {score}.")
+    if not isinstance(feedback, str):
+        raise error(f"{label} feedback for {cleaned_name!r} must be a string, got {type(feedback).__name__}.")
+    return cleaned_name, feedback.strip()
+
+
+def _validate_dimension_results[T](
+    dimensions: object,
+    *,
+    result_type: type[T],
+    label: str,
+    error: type[TrainingError],
+) -> tuple[T, ...]:
+    results = _validate_dimension_sequence(
+        dimensions,
+        item_type=result_type,
+        error=error,
+        messages=_DimensionSequenceMessages(
+            missing=f"A {label} result must provide a list of dimension results.",
+            empty=f"A {label} result must include at least one dimension result.",
+            wrong_type=f"{label} dimension results must be {result_type.__name__} instances.",
+        ),
+    )
+    ensure_unique_names(
+        (cast("Any", result).name for result in results),
+        label=f"{label} dimension result",
+        error=error,
+    )
+    return results
+
+
 @dataclass(frozen=True, slots=True)
 class TriageDimensionResult:
     """One **Rubric** dimension's **Triage** score and feedback."""
@@ -315,34 +358,24 @@ class TriageDimensionResult:
     feedback: str
 
     def __post_init__(self) -> None:
-        name = _clean_triage_text(self.name, field="Triage dimension name")
-        if isinstance(self.score, bool) or not isinstance(self.score, int):
-            raise TriageValidationError(f"Triage score for {name!r} must be an integer from {MIN_SCORE} to {MAX_SCORE}.")
-        if not MIN_SCORE <= self.score <= MAX_SCORE:
-            raise TriageValidationError(f"Triage score for {name!r} must be between {MIN_SCORE} and {MAX_SCORE}, got {self.score}.")
-        if not isinstance(self.feedback, str):
-            raise TriageValidationError(f"Triage feedback for {name!r} must be a string, got {type(self.feedback).__name__}.")
+        name, feedback = _clean_scored_dimension_fields(
+            name=self.name,
+            score=self.score,
+            feedback=self.feedback,
+            label="Triage",
+            error=TriageValidationError,
+        )
         object.__setattr__(self, "name", name)
-        object.__setattr__(self, "feedback", self.feedback.strip())
+        object.__setattr__(self, "feedback", feedback)
 
 
 def _validate_triage_dimensions(dimensions: object) -> tuple[TriageDimensionResult, ...]:
-    results = _validate_dimension_sequence(
+    return _validate_dimension_results(
         dimensions,
-        item_type=TriageDimensionResult,
-        error=TriageValidationError,
-        messages=_DimensionSequenceMessages(
-            missing="A Triage result must provide a list of dimension results.",
-            empty="A Triage result must include at least one dimension result.",
-            wrong_type="Triage dimension results must be TriageDimensionResult instances.",
-        ),
-    )
-    ensure_unique_names(
-        (result.name for result in results),
-        label="Triage dimension result",
+        result_type=TriageDimensionResult,
+        label="Triage",
         error=TriageValidationError,
     )
-    return results
 
 
 class QualityBand(StrEnum):
@@ -355,9 +388,9 @@ class QualityBand(StrEnum):
 
 def quality_band_for(score: float) -> QualityBand:
     """Map an aggregate 1-10 score into a low, medium, or high quality band."""
-    if score < LOW_BAND_UPPER_BOUND:
+    if score < LOW_BAND_EXCLUSIVE_UPPER_BOUND:
         return QualityBand.LOW
-    if score < MEDIUM_BAND_UPPER_BOUND:
+    if score < MEDIUM_BAND_EXCLUSIVE_UPPER_BOUND:
         return QualityBand.MEDIUM
     return QualityBand.HIGH
 
@@ -410,6 +443,27 @@ class TriageResult:
         return sum(result.score for result in self.dimensions) / len(self.dimensions)
 
 
+def _align_evaluation_to_rubric[T](  # noqa: PLR0913 - alignment needs the dimensions, item type, rubric, and wording inputs
+    dimensions: tuple[T, ...],
+    format_adherence: bool | None,
+    *,
+    item_type: str,
+    rubric_version: RubricVersion,
+    subject: str,
+    rubric_phrase: str,
+) -> tuple[tuple[T, ...], bool | None]:
+    expected_names = tuple(dimension.name for dimension in rubric_version.dimensions)
+    by_name = {cast("Any", result).name: result for result in dimensions}
+    if len(by_name) != len(dimensions) or set(by_name) != set(expected_names):
+        raise LLMResponseError(f"{subject} must return one result for each {rubric_phrase} dimension.")
+    has_expected_form = expected_writing_form(item_type) is not None
+    if has_expected_form and format_adherence is None:
+        raise LLMResponseError(f"{subject} did not return a Format Adherence diagnostic for Item Type {item_type!r}.")
+    if not has_expected_form and format_adherence is not None:
+        raise LLMResponseError(f"{subject} returned a Format Adherence diagnostic for Item Type {item_type!r}, which has no expected writing form.")
+    return tuple(by_name[name] for name in expected_names), format_adherence
+
+
 def validate_evaluation_against_rubric(
     evaluation: TriageEvaluation,
     *,
@@ -417,19 +471,15 @@ def validate_evaluation_against_rubric(
     rubric_version: RubricVersion,
 ) -> TriageEvaluation:
     """Align and validate a **Triager** evaluation against a **Rubric Version** and item."""
-    expected_names = tuple(dimension.name for dimension in rubric_version.dimensions)
-    by_name = {result.name: result for result in evaluation.dimensions}
-    if len(by_name) != len(evaluation.dimensions) or set(by_name) != set(expected_names):
-        raise LLMResponseError("The Triager must return one result for each active Rubric Version dimension.")
-    has_expected_form = expected_writing_form(item.item_type) is not None
-    if has_expected_form and evaluation.format_adherence is None:
-        raise LLMResponseError(f"The Triager did not return a Format Adherence diagnostic for Item Type {item.item_type!r}.")
-    if not has_expected_form and evaluation.format_adherence is not None:
-        raise LLMResponseError(f"The Triager returned a Format Adherence diagnostic for Item Type {item.item_type!r}, which has no expected writing form.")
-    return TriageEvaluation(
-        dimensions=tuple(by_name[name] for name in expected_names),
-        format_adherence=evaluation.format_adherence,
+    dimensions, format_adherence = _align_evaluation_to_rubric(
+        evaluation.dimensions,
+        evaluation.format_adherence,
+        item_type=item.item_type,
+        rubric_version=rubric_version,
+        subject="The Triager",
+        rubric_phrase="active Rubric Version",
     )
+    return TriageEvaluation(dimensions=dimensions, format_adherence=format_adherence)
 
 
 @dataclass(frozen=True, slots=True)
@@ -441,34 +491,24 @@ class GradingDimensionResult:
     feedback: str
 
     def __post_init__(self) -> None:
-        name = clean_text(self.name, field="Grading dimension name", error=GradingValidationError)
-        if isinstance(self.score, bool) or not isinstance(self.score, int):
-            raise GradingValidationError(f"Grading score for {name!r} must be an integer from {MIN_SCORE} to {MAX_SCORE}.")
-        if not MIN_SCORE <= self.score <= MAX_SCORE:
-            raise GradingValidationError(f"Grading score for {name!r} must be between {MIN_SCORE} and {MAX_SCORE}, got {self.score}.")
-        if not isinstance(self.feedback, str):
-            raise GradingValidationError(f"Grading feedback for {name!r} must be a string, got {type(self.feedback).__name__}.")
+        name, feedback = _clean_scored_dimension_fields(
+            name=self.name,
+            score=self.score,
+            feedback=self.feedback,
+            label="Grading",
+            error=GradingValidationError,
+        )
         object.__setattr__(self, "name", name)
-        object.__setattr__(self, "feedback", self.feedback.strip())
+        object.__setattr__(self, "feedback", feedback)
 
 
 def _validate_grading_dimensions(dimensions: object) -> tuple[GradingDimensionResult, ...]:
-    results = _validate_dimension_sequence(
+    return _validate_dimension_results(
         dimensions,
-        item_type=GradingDimensionResult,
-        error=GradingValidationError,
-        messages=_DimensionSequenceMessages(
-            missing="A Grading result must provide a list of dimension results.",
-            empty="A Grading result must include at least one dimension result.",
-            wrong_type="Grading dimension results must be GradingDimensionResult instances.",
-        ),
-    )
-    ensure_unique_names(
-        (result.name for result in results),
-        label="Grading dimension result",
+        result_type=GradingDimensionResult,
+        label="Grading",
         error=GradingValidationError,
     )
-    return results
 
 
 @dataclass(frozen=True, slots=True)
@@ -512,21 +552,15 @@ def validate_grading_evaluation_against_rubric(
     rubric_version: RubricVersion,
 ) -> GradingEvaluation:
     """Align and validate a **Grading** evaluation against a **Rubric Version** and **Item Type**."""
-    expected_names = tuple(dimension.name for dimension in rubric_version.dimensions)
-    by_name = {result.name: result for result in evaluation.dimensions}
-    if len(by_name) != len(evaluation.dimensions) or set(by_name) != set(expected_names):
-        raise LLMResponseError("The strong Grading model must return one result for each Rubric Version dimension.")
-    has_expected_form = expected_writing_form(item_type) is not None
-    if has_expected_form and evaluation.format_adherence is None:
-        raise LLMResponseError(f"The strong Grading model did not return a Format Adherence diagnostic for Item Type {item_type!r}.")
-    if not has_expected_form and evaluation.format_adherence is not None:
-        raise LLMResponseError(
-            f"The strong Grading model returned a Format Adherence diagnostic for Item Type {item_type!r}, which has no expected writing form."
-        )
-    return GradingEvaluation(
-        dimensions=tuple(by_name[name] for name in expected_names),
-        format_adherence=evaluation.format_adherence,
+    dimensions, format_adherence = _align_evaluation_to_rubric(
+        evaluation.dimensions,
+        evaluation.format_adherence,
+        item_type=item_type,
+        rubric_version=rubric_version,
+        subject="The strong Grading model",
+        rubric_phrase="Rubric Version",
     )
+    return GradingEvaluation(dimensions=dimensions, format_adherence=format_adherence)
 
 
 @dataclass(frozen=True, slots=True)

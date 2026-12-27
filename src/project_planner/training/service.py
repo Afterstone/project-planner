@@ -191,6 +191,11 @@ def _require_run(session: Session, run_id: int, *, kind: str | None = None) -> R
     return row
 
 
+def _ungraded_synthetic_filters() -> tuple[Any, ...]:
+    graded_item_ids = select(_GRADING_ITEM_ID)
+    return (_ITEM_PROVENANCE == Provenance.SYNTHETIC, _ITEM_ID.not_in(graded_item_ids))
+
+
 class _UnconfiguredTriager:
     """Triager used when a direct service caller does not inject the configured role."""
 
@@ -428,18 +433,19 @@ class TrainingService:
     def start_grading(self) -> Run:
         """Persist a grading **Run** over ungraded synthetic items and start it in-process."""
         with self._database.session() as session:
-            rubric_version_id = self._grading_rubric_version_id(session)
-            graded_item_ids = select(_GRADING_ITEM_ID)
-            item_ids = tuple(
-                session.scalars(select(_ITEM_ID).where(_ITEM_PROVENANCE == Provenance.SYNTHETIC, _ITEM_ID.not_in(graded_item_ids)).order_by(_ITEM_ID)).all()
-            )
+            item_rows = session.scalars(select(ProjectBoardItemRow).where(*_ungraded_synthetic_filters()).order_by(_ITEM_ID)).all()
+            if not item_rows and session.scalars(select(_VERSION_ID).limit(1)).first() is None:
+                raise NoActiveRubricVersionError("No active Rubric Version is available for Grading.")
+            item_ids = tuple(_persisted_id(item.id, label="Project Board Item") for item in item_rows)
+            rubric_ids = {item.rubric_version_id for item in item_rows if item.rubric_version_id is not None}
+            run_rubric_version_id = next(iter(rubric_ids)) if len(rubric_ids) == 1 else None
             row = RunRow(
                 kind=GRADING_RUN_KIND,
                 status=RunStatus.PENDING,
                 total=len(item_ids),
                 completed=0,
                 config={"item_ids": list(item_ids)},
-                rubric_version_id=rubric_version_id,
+                rubric_version_id=run_rubric_version_id,
                 created_at=utc_now(),
             )
             session.add(row)
@@ -479,10 +485,7 @@ class TrainingService:
     def list_ungraded_synthetic_items(self) -> tuple[ProjectBoardItem, ...]:
         """Return synthetic **Project Board Items** that have no **Grading** result yet."""
         with self._database.session() as session:
-            graded_item_ids = select(_GRADING_ITEM_ID)
-            rows = session.scalars(
-                select(ProjectBoardItemRow).where(_ITEM_PROVENANCE == Provenance.SYNTHETIC, _ITEM_ID.not_in(graded_item_ids)).order_by(_ITEM_ID)
-            ).all()
+            rows = session.scalars(select(ProjectBoardItemRow).where(*_ungraded_synthetic_filters()).order_by(_ITEM_ID)).all()
             return tuple(_item_from_row(row) for row in rows)
 
     def list_dataset(
@@ -542,16 +545,6 @@ class TrainingService:
         except ValueError as exc:
             expected = ", ".join(band.value for band in QualityBand)
             raise GradingValidationError(f"Unknown quality band {quality_band!r}. Expected one of: {expected}.") from exc
-
-    @staticmethod
-    def _grading_rubric_version_id(session: Session) -> int:
-        active = session.scalars(select(RubricVersionRow).where(_VERSION_ACTIVE.is_(True)).order_by(_VERSION_NUMBER.desc()).limit(1)).first()
-        if active is not None:
-            return _persisted_id(active.id, label="Rubric Version")
-        latest = session.scalars(select(RubricVersionRow).order_by(_VERSION_NUMBER.desc()).limit(1)).first()
-        if latest is None:
-            raise NoActiveRubricVersionError("No active Rubric Version is available for Grading.")
-        return _persisted_id(latest.id, label="Rubric Version")
 
     def _execute_grading_run(self, run_id: int, item_ids: Sequence[int]) -> None:
         try:

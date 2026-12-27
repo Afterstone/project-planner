@@ -56,7 +56,13 @@ from project_planner.web.training_serialization import (
     serialize_triage_result,
 )
 
-__all__ = ["TRAINING_CROSS_ORIGIN_MESSAGE", "TRAINING_ERROR_RULES", "TRAINING_STATIC_DIR", "create_training_app"]
+__all__ = [
+    "GRADING_ERROR_RULES",
+    "TRAINING_CROSS_ORIGIN_MESSAGE",
+    "TRAINING_ERROR_RULES",
+    "TRAINING_STATIC_DIR",
+    "create_training_app",
+]
 
 TRAINING_STATIC_DIR = Path(__file__).resolve().parent / "training_static"
 TRAINING_CROSS_ORIGIN_MESSAGE = "Training actions must be started from the project-planner training page."
@@ -119,10 +125,26 @@ TRAINING_ERROR_RULES: tuple[ErrorRule, ...] = (
 )
 
 
-def _call_training_backend[T](operation: Callable[[], T]) -> T:
+GRADING_ERROR_RULES: tuple[ErrorRule, ...] = (
+    ErrorRule((RunNotFoundError,), HTTP_NOT_FOUND, "run_not_found", "Refresh the grading Runs and try again."),
+    ErrorRule(
+        (NoActiveRubricVersionError,),
+        HTTP_CONFLICT,
+        "no_active_rubric",
+        "Derive or activate a Rubric Version on the Rubric view, then start a grading Run.",
+    ),
+    *(rule for rule in TRAINING_ERROR_RULES if rule.error_types not in {(RunNotFoundError,), (NoActiveRubricVersionError,)}),
+)
+
+
+def _call_training_backend[T](
+    operation: Callable[[], T],
+    *,
+    error_mapping: tuple[ErrorRule, ...] = TRAINING_ERROR_RULES,
+) -> T:
     return call_backend(
         operation,
-        error_mapping=TRAINING_ERROR_RULES,
+        error_mapping=error_mapping,
         logger=_LOGGER,
         fallback_code=TRAINING_FALLBACK_ERROR_CODE,
     )
@@ -209,7 +231,13 @@ def _register_triage_routes(app: FastAPI, factory: ServiceFactory) -> None:
         return _call_training_backend(load)
 
 
-def _run_event_stream(snapshots: Iterator[Run], *, failed_code: str, failure_message: str) -> Iterator[str]:
+def _run_event_stream(
+    snapshots: Iterator[Run],
+    *,
+    failed_code: str,
+    failure_message: str,
+    error_mapping: tuple[ErrorRule, ...] = TRAINING_ERROR_RULES,
+) -> Iterator[str]:
     last: Run | None = None
     try:
         for snapshot in snapshots:
@@ -218,7 +246,7 @@ def _run_event_stream(snapshots: Iterator[Run], *, failed_code: str, failure_mes
     except Exception as exc:
         _, body = error_payload(
             exc,
-            error_mapping=TRAINING_ERROR_RULES,
+            error_mapping=error_mapping,
             fallback_code=TRAINING_FALLBACK_ERROR_CODE,
         )
         yield sse_event("failed", {"run": None, "error": body["error"]})
@@ -304,7 +332,7 @@ def _register_grading_routes(app: FastAPI, factory: ServiceFactory) -> None:
                 "ungraded_items": [serialize_project_board_item(item) for item in ungraded],
             }
 
-        return _call_training_backend(load)
+        return _call_training_backend(load, error_mapping=GRADING_ERROR_RULES)
 
     @app.post("/api/grading/runs", status_code=201, dependencies=[Depends(_reject_cross_origin)], summary="Start grading Run")
     def start_grading() -> dict[str, object]:
@@ -314,7 +342,7 @@ def _register_grading_routes(app: FastAPI, factory: ServiceFactory) -> None:
             service = factory()
             return {"run": serialize_run(service.start_grading())}
 
-        return _call_training_backend(run)
+        return _call_training_backend(run, error_mapping=GRADING_ERROR_RULES)
 
     @app.get("/api/grading/runs/{run_id}", summary="Get grading Run")
     def read_grading_run(run_id: int) -> dict[str, object]:
@@ -329,7 +357,7 @@ def _register_grading_routes(app: FastAPI, factory: ServiceFactory) -> None:
                 "results": [serialize_grading_result(result) for result in results],
             }
 
-        return _call_training_backend(load)
+        return _call_training_backend(load, error_mapping=GRADING_ERROR_RULES)
 
     @app.get(
         "/api/grading/runs/{run_id}/stream",
@@ -343,8 +371,15 @@ def _register_grading_routes(app: FastAPI, factory: ServiceFactory) -> None:
             service = factory()
             return service.stream_grading_run(run_id)
 
-        snapshots = _call_training_backend(prepare)
-        return sse_response(_run_event_stream(snapshots, failed_code="grading_failed", failure_message="Grading Run failed."))
+        snapshots = _call_training_backend(prepare, error_mapping=GRADING_ERROR_RULES)
+        return sse_response(
+            _run_event_stream(
+                snapshots,
+                failed_code="grading_failed",
+                failure_message="Grading Run failed.",
+                error_mapping=GRADING_ERROR_RULES,
+            )
+        )
 
 
 def _register_dataset_routes(app: FastAPI, factory: ServiceFactory) -> None:
@@ -367,7 +402,7 @@ def _register_dataset_routes(app: FastAPI, factory: ServiceFactory) -> None:
             )
             return {"examples": [serialize_training_example(example) for example in examples]}
 
-        return _call_training_backend(load)
+        return _call_training_backend(load, error_mapping=GRADING_ERROR_RULES)
 
 
 def create_training_app(settings: Settings | None = None, *, service_factory: ServiceFactory | None = None) -> FastAPI:

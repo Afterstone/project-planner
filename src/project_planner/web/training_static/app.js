@@ -963,6 +963,7 @@ function attachGradingStream(runId) {
     }
     closeGradingRunStream();
     loadGrading({ resumeStream: false }).catch(showError);
+    loadDataset().catch(showError);
   });
 }
 
@@ -1134,10 +1135,6 @@ function renderDataset() {
   }
 }
 
-function renderDatasetFilters() {
-  renderDatasetRubricOptions();
-}
-
 async function loadDataset() {
   const query = buildDatasetQuery();
   const data = await requestJson(`api/dataset${query}`);
@@ -1166,7 +1163,7 @@ function switchView(viewName) {
     loadGrading().catch(showError);
   }
   if (normalized === "dataset") {
-    renderDatasetFilters();
+    renderDatasetRubricOptions();
     loadDataset().catch(showError);
   }
   for (const tab of document.querySelectorAll("[data-view]")) {

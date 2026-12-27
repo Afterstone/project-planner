@@ -19,13 +19,43 @@ from project_planner.training.models import (
 )
 
 __all__ = [
+    "DimensionEvaluationSignature",
     "DimensionPredictor",
     "DimensionPredictorFactory",
     "DimensionScore",
+    "FormatAdherenceEvaluationSignature",
     "FormatAdherencePredictor",
     "dimension_instructions",
     "evaluate_dimensions_in_parallel",
 ]
+
+
+class DimensionEvaluationSignature(dspy.Signature):
+    """Evaluate one Project Board Item against one Rubric dimension.
+
+    Return an integer score from 1 to 10 based on the dimension descriptor and anchors,
+    plus concise, specific textual feedback explaining the score.
+    """
+
+    title: str = dspy.InputField(desc="Title of the Project Board Item.")
+    description: str = dspy.InputField(desc="Text description of the Project Board Item.")
+    item_type: str = dspy.InputField(desc="Item Type of the Project Board Item.")
+    score: int = dspy.OutputField(desc="Quality score from 1 (lowest) to 10 (highest).")
+    feedback: str = dspy.OutputField(desc="Concise, specific explanation of the score.")
+
+
+class FormatAdherenceEvaluationSignature(dspy.Signature):
+    """Check whether the Project Board Item description uses its expected writing form.
+
+    Keep Format Adherence separate from Quality. Return true only when the description
+    follows the expected writing form, and false otherwise.
+    """
+
+    title: str = dspy.InputField(desc="Title of the Project Board Item.")
+    description: str = dspy.InputField(desc="Text description of the Project Board Item.")
+    item_type: str = dspy.InputField(desc="Item Type of the Project Board Item.")
+    expected_form: str = dspy.InputField(desc="The writing form expected for the Item Type.")
+    passes_format: bool = dspy.OutputField(desc="True only if the description uses the expected writing form.")
 
 
 class DimensionPredictor(Protocol):
@@ -85,7 +115,7 @@ def _format_result(prediction: object) -> bool:
     return coerce_bool(raw_passes_format, field_name="passes_format")
 
 
-def evaluate_dimensions_in_parallel(
+def evaluate_dimensions_in_parallel(  # noqa: PLR0913 - parallel evaluation needs item, rubric, predictors, and LM inputs
     *,
     title: str,
     description: str,
@@ -98,9 +128,7 @@ def evaluate_dimensions_in_parallel(
 ) -> tuple[tuple[DimensionScore, ...], bool | None]:
     """Run one predictor per **Rubric** dimension plus optional format check in parallel."""
     expected_form = expected_writing_form(item_type)
-    predictors: list[tuple[RubricDimension, DimensionPredictor]] = [
-        (dimension, predictor_factory(dimension)) for dimension in rubric_version.dimensions
-    ]
+    predictors: list[tuple[RubricDimension, DimensionPredictor]] = [(dimension, predictor_factory(dimension)) for dimension in rubric_version.dimensions]
     format_setup = (format_predictor_factory(), expected_form) if expected_form is not None else None
     dimension_kwargs = {"title": title, "description": description, "item_type": item_type}
     worker_count = len(predictors) + (1 if format_setup is not None else 0)

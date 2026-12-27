@@ -18,6 +18,8 @@ from project_planner.llm import LLMConfigError
 from project_planner.llm_response import LLMResponseError
 from project_planner.training import (
     BASELINE_TRIAGER_ARTIFACT,
+    DEFAULT_TARGET_GRADE_TOLERANCE,
+    GRADING_RUN_KIND,
     GenerationValidationError,
     GradingDimensionResult,
     GradingResult,
@@ -393,7 +395,7 @@ class _FakeTrainingService:
         if self.start_grading_error is not None:
             raise self.start_grading_error
         run = self.next_grading_run or _run(len(self.grading_runs) + 1, status=RunStatus.PENDING, completed=0, total=1)
-        run = replace(run, kind="grading")
+        run = replace(run, kind=GRADING_RUN_KIND)
         self.grading_runs.append(run)
         return run
 
@@ -434,7 +436,7 @@ class _FakeTrainingService:
         rubric_version_id: int | None = None,
         quality_band: QualityBand | str | None = None,
         disagreement: bool | None = None,
-        tolerance: float = 1.0,
+        tolerance: float = DEFAULT_TARGET_GRADE_TOLERANCE,
     ) -> tuple[TrainingExample, ...]:
         self.list_dataset_calls.append(
             {
@@ -1029,7 +1031,7 @@ def test_training_page_includes_dataset_view_and_grading_controls() -> None:
 
 
 def test_get_grading_returns_runs_and_ungraded_synthetic_items() -> None:
-    run = replace(_run(3, status=RunStatus.COMPLETED, completed=1, total=1), kind="grading")
+    run = replace(_run(3, status=RunStatus.COMPLETED, completed=1, total=1), kind=GRADING_RUN_KIND)
     item = _item(11, run_id=1)
     service = _FakeTrainingService()
     service.grading_runs = [run]
@@ -1046,7 +1048,7 @@ def test_get_grading_returns_runs_and_ungraded_synthetic_items() -> None:
 
 def test_post_grading_runs_starts_grading_and_rejects_cross_site_requests() -> None:
     service = _FakeTrainingService((_version(1, 1, active=True),))
-    service.next_grading_run = replace(_run(7, status=RunStatus.PENDING, completed=0, total=2), kind="grading")
+    service.next_grading_run = replace(_run(7, status=RunStatus.PENDING, completed=0, total=2), kind=GRADING_RUN_KIND)
     client = _client(service)
 
     rejected = client.post("/api/grading/runs", headers={"Sec-Fetch-Site": "cross-site"})
@@ -1060,7 +1062,7 @@ def test_post_grading_runs_starts_grading_and_rejects_cross_site_requests() -> N
 
 
 def test_get_grading_run_returns_run_and_its_results() -> None:
-    run = replace(_run(3, status=RunStatus.COMPLETED, completed=1, total=1), kind="grading")
+    run = replace(_run(3, status=RunStatus.COMPLETED, completed=1, total=1), kind=GRADING_RUN_KIND)
     result = _grading_result(5, item_id=11, run_id=3)
     other = _grading_result(6, item_id=12, run_id=4)
     service = _FakeTrainingService()
@@ -1085,15 +1087,27 @@ def test_grading_start_and_run_lookup_map_domain_errors_to_readable_envelopes() 
     missing = client.get("/api/grading/runs/99")
 
     assert no_active.status_code == 409
-    assert no_active.json()["error"]["code"] == "no_active_rubric"
+    assert no_active.json() == {
+        "error": {
+            "code": "no_active_rubric",
+            "message": "No active Rubric Version is available for Grading.",
+            "hint": "Derive or activate a Rubric Version on the Rubric view, then start a grading Run.",
+        }
+    }
     assert missing.status_code == 404
-    assert missing.json()["error"]["code"] == "run_not_found"
+    assert missing.json() == {
+        "error": {
+            "code": "run_not_found",
+            "message": "Run 99 does not exist.",
+            "hint": "Refresh the grading Runs and try again.",
+        }
+    }
 
 
 def test_grading_stream_emits_progress_until_done() -> None:
-    pending = replace(_run(3, status=RunStatus.PENDING, completed=0, total=2), kind="grading", started_at=None, finished_at=None)
-    running = replace(_run(3, status=RunStatus.RUNNING, completed=1, total=2), kind="grading", started_at=_CREATED_AT, finished_at=None)
-    completed = replace(_run(3, status=RunStatus.COMPLETED, completed=2, total=2), kind="grading")
+    pending = replace(_run(3, status=RunStatus.PENDING, completed=0, total=2), kind=GRADING_RUN_KIND, started_at=None, finished_at=None)
+    running = replace(_run(3, status=RunStatus.RUNNING, completed=1, total=2), kind=GRADING_RUN_KIND, started_at=_CREATED_AT, finished_at=None)
+    completed = replace(_run(3, status=RunStatus.COMPLETED, completed=2, total=2), kind=GRADING_RUN_KIND)
     service = _FakeTrainingService()
     service.grading_runs = [completed]
     service.stream_grading_snapshots = [pending, running, completed]
@@ -1110,8 +1124,8 @@ def test_grading_stream_emits_progress_until_done() -> None:
 
 
 def test_grading_stream_emits_failed_event_with_persisted_error() -> None:
-    running = replace(_run(3, status=RunStatus.RUNNING, completed=1, total=2), kind="grading", started_at=_CREATED_AT, finished_at=None)
-    failed = replace(_run(3, status=RunStatus.FAILED, completed=1, total=2, error="grader unavailable"), kind="grading")
+    running = replace(_run(3, status=RunStatus.RUNNING, completed=1, total=2), kind=GRADING_RUN_KIND, started_at=_CREATED_AT, finished_at=None)
+    failed = replace(_run(3, status=RunStatus.FAILED, completed=1, total=2, error="grader unavailable"), kind=GRADING_RUN_KIND)
     service = _FakeTrainingService()
     service.grading_runs = [failed]
     service.stream_grading_snapshots = [running, failed]
@@ -1160,8 +1174,20 @@ def test_get_dataset_returns_examples_and_passes_filters_to_service() -> None:
     assert filtered.status_code == 200
     assert filtered.json() == {"examples": [_serialized_example(example)]}
     assert service.list_dataset_calls == [
-        {"item_type": None, "rubric_version_id": None, "quality_band": None, "disagreement": None, "tolerance": 1.0},
-        {"item_type": "user_story", "rubric_version_id": 1, "quality_band": QualityBand.MEDIUM, "disagreement": True, "tolerance": 1.0},
+        {
+            "item_type": None,
+            "rubric_version_id": None,
+            "quality_band": None,
+            "disagreement": None,
+            "tolerance": DEFAULT_TARGET_GRADE_TOLERANCE,
+        },
+        {
+            "item_type": "user_story",
+            "rubric_version_id": 1,
+            "quality_band": QualityBand.MEDIUM,
+            "disagreement": True,
+            "tolerance": DEFAULT_TARGET_GRADE_TOLERANCE,
+        },
     ]
 
 

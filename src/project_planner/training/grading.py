@@ -8,8 +8,10 @@ from typing import Protocol, cast
 import dspy
 
 from project_planner.training.evaluation import (
+    DimensionEvaluationSignature,
     DimensionPredictor,
     DimensionPredictorFactory,
+    FormatAdherenceEvaluationSignature,
     FormatAdherencePredictor,
     dimension_instructions,
     evaluate_dimensions_in_parallel,
@@ -27,10 +29,10 @@ from project_planner.training.models import (
 __all__ = [
     "Grader",
     "GradingDimensionSignature",
+    "GradingFormatAdherencePredictor",
     "GradingFormatAdherenceSignature",
     "GradingPredictor",
     "GradingPredictorFactory",
-    "GradingFormatAdherencePredictor",
     "StrongGrader",
 ]
 
@@ -45,32 +47,8 @@ class Grader(Protocol):
     def evaluate(self, item: ProjectBoardItem, rubric_version: RubricVersion) -> GradingEvaluation: ...
 
 
-class GradingDimensionSignature(dspy.Signature):
-    """Grade one Project Board Item against one Rubric dimension.
-
-    Return an integer score from 1 to 10 based on the dimension descriptor and anchors,
-    plus concise, specific textual feedback explaining the score.
-    """
-
-    title: str = dspy.InputField(desc="Title of the Project Board Item.")
-    description: str = dspy.InputField(desc="Text description of the Project Board Item.")
-    item_type: str = dspy.InputField(desc="Item Type of the Project Board Item.")
-    score: int = dspy.OutputField(desc="Quality score from 1 (lowest) to 10 (highest).")
-    feedback: str = dspy.OutputField(desc="Concise, specific explanation of the score.")
-
-
-class GradingFormatAdherenceSignature(dspy.Signature):
-    """Check whether the Project Board Item description uses its expected writing form.
-
-    Keep Format Adherence separate from Quality. Return true only when the description
-    follows the expected writing form, and false otherwise.
-    """
-
-    title: str = dspy.InputField(desc="Title of the Project Board Item.")
-    description: str = dspy.InputField(desc="Text description of the Project Board Item.")
-    item_type: str = dspy.InputField(desc="Item Type of the Project Board Item.")
-    expected_form: str = dspy.InputField(desc="The writing form expected for the Item Type.")
-    passes_format: bool = dspy.OutputField(desc="True only if the description uses the expected writing form.")
+GradingDimensionSignature = DimensionEvaluationSignature
+GradingFormatAdherenceSignature = FormatAdherenceEvaluationSignature
 
 
 def _build_dimension_predictor(dimension: RubricDimension) -> GradingPredictor:
@@ -123,8 +101,5 @@ class StrongGrader:
             lm=self._ensure_lm(),
             thread_prefix="project-planner-grading",
         )
-        dimensions = tuple(
-            GradingDimensionResult(name=score.name, score=score.score, feedback=score.feedback)
-            for score in scores
-        )
+        dimensions = tuple(GradingDimensionResult(name=score.name, score=score.score, feedback=score.feedback) for score in scores)
         return GradingEvaluation(dimensions=dimensions, format_adherence=format_adherence)
