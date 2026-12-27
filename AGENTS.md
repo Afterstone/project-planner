@@ -1,3 +1,7 @@
+## Tooling
+
+Always run Python project tooling with `uv run` (e.g. `uv run python`, `uv run pytest`, `uv run ruff`, `uv run ty check`), never bare.
+
 ## Agent skills
 
 ### Issue tracker
