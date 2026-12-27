@@ -169,7 +169,7 @@ environment variables only. A relative `JUDGE_RULES_FILE` or `TRAINING_DATABASE_
 | `GITHUB_REPO_TOKEN` | — | Fine-grained PAT with repo access and `Issues: Read` |
 | `GITHUB_REPO` | `Afterstone/project-planner` | Repository used for issue/PR data (`owner/name`) |
 | `JUDGE_RULES_FILE` | `judge_rules.yaml` if present | Optional YAML file defining the LLM judge's rules |
-| `TRAINING_DATABASE_URL` | `sqlite:///<project-root>/training.db` | SQLite database for the synthetic training vertical, managed by Alembic |
+| `TRAINING_DATABASE_URL` | `sqlite:////<project-root>/training.db` (absolute project-root path) | SQLite database for the synthetic training vertical, managed by Alembic |
 | `LLM_PROVIDER` | `openrouter` | `openrouter`, `lmstudio`, or `ollama` |
 | `LLM_TEMPERATURE` | `0.0` | Sampling temperature |
 | `LLM_MAX_TOKENS` | `2048` | Max response tokens (includes reasoning tokens) |
@@ -419,8 +419,8 @@ file.
 CLI-ready for later). The **Rubric** view at `/training/` lets you:
 
 - View the active **Rubric Version** and version history.
-- Regenerate a **Rubric** from the current judge rules using the strong-role model
-  (`LLM_STRONG_*`), creating a new active immutable **Rubric Version**.
+- Regenerate a new active **Rubric Version** from the current judge rules using the
+  strong-role model (`LLM_STRONG_*`).
 - Edit quality dimensions, descriptors, and 1–10 anchors and save them as a new immutable
   **Rubric Version**, then activate any **Rubric Version**.
 - See readable errors for model, rules, or configuration failures without altering the active

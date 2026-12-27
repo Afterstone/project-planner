@@ -82,7 +82,7 @@ def test_service_initializes_database_and_starts_with_no_active_rubric_version(t
     assert (tmp_path / "training.db").exists()
 
 
-def test_derive_rubric_uses_current_rules_and_persists_active_version(tmp_path: Path) -> None:
+def test_derive_rubric_uses_current_rules_and_persists_active_rubric_version(tmp_path: Path) -> None:
     service, deriver, loader = _service(tmp_path)
 
     version = service.derive_rubric()

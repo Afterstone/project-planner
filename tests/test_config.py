@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from project_planner.config import PROJECT_ROOT, Settings
 from project_planner.llm import LLMConfigError, build_lm, build_role_lm
+from project_planner.training import TrainingDatabase
 
 
 def test_defaults() -> None:
@@ -130,6 +131,20 @@ def test_env_example_does_not_override_default_training_database() -> None:
     settings = Settings(_env_file=PROJECT_ROOT / ".env.example")
 
     assert settings.training_database_url == f"sqlite:///{PROJECT_ROOT / 'training.db'}"
+
+
+def test_relative_training_database_url_is_resolved_from_working_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TRAINING_DATABASE_URL", "sqlite:///relative-training.db")
+
+    settings = Settings(_env_file=None)
+    with TrainingDatabase(settings.training_database_url):
+        pass
+
+    assert (tmp_path / "relative-training.db").exists()
 
 
 @pytest.mark.parametrize(
