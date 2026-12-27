@@ -115,10 +115,7 @@ class TrainingService:
         """Make one **Rubric Version** active without changing any version's contents."""
         with self._database.session() as session:
             target = self._require_version(session, version_id)
-            rows = session.scalars(select(RubricVersionRow)).all()
-            for existing in rows:
-                existing.is_active = False
-            session.flush()
+            self._deactivate_versions(session)
             target.is_active = True
             session.flush()
             session.commit()
@@ -128,9 +125,7 @@ class TrainingService:
         with self._database.session() as session:
             version_number = self._next_version_number(session)
             if active:
-                for existing in session.scalars(select(RubricVersionRow)).all():
-                    existing.is_active = False
-                session.flush()
+                self._deactivate_versions(session)
             row = RubricVersionRow(version_number=version_number, is_active=active, created_at=utc_now())
             session.add(row)
             session.flush()
@@ -138,6 +133,12 @@ class TrainingService:
             self._add_dimensions(session, row_id, dimensions)
             session.commit()
         return self.get_rubric_version(row_id)
+
+    @staticmethod
+    def _deactivate_versions(session: Session) -> None:
+        for existing in session.scalars(select(RubricVersionRow)).all():
+            existing.is_active = False
+        session.flush()
 
     @staticmethod
     def _add_dimensions(session: Session, version_id: int, dimensions: Sequence[RubricDimension]) -> None:
