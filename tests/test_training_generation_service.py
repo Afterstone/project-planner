@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import itertools
+import queue
 import threading
+from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -18,6 +22,7 @@ from project_planner.training import (
     QualityProfile,
     RubricDimension,
     RubricVersion,
+    Run,
     RunNotFoundError,
     RunStatus,
     SamplingConfig,
@@ -55,8 +60,8 @@ class _InstantGenerator:
 
 
 class _GatedGenerator(_InstantGenerator):
-    def __init__(self, count: int) -> None:
-        super().__init__()
+    def __init__(self, count: int, *, error_at: int | None = None) -> None:
+        super().__init__(error_at=error_at)
         self.entered = [threading.Event() for _ in range(count)]
         self.gates = [threading.Event() for _ in range(count)]
 
@@ -66,6 +71,46 @@ class _GatedGenerator(_InstantGenerator):
         self.entered[index].set()
         assert self.gates[index].wait(5), f"gate {index} was not released"
         return super().generate(request)
+
+
+class _BoundedStream:
+    """Consume a stream on a daemon thread so an infinite poll fails a test instead of hanging it."""
+
+    def __init__(self, stream: Iterator[Run], *, timeout: float = 2.0) -> None:
+        self._timeout = timeout
+        self._events: queue.Queue[tuple[str, object]] = queue.Queue()
+
+        def consume() -> None:
+            try:
+                for snapshot in stream:
+                    self._events.put(("snapshot", snapshot))
+            except BaseException as exc:  # pragma: no cover - defensive propagation
+                self._events.put(("error", exc))
+            else:
+                self._events.put(("stop", None))
+
+        threading.Thread(target=consume, name="test-run-stream-consumer", daemon=True).start()
+
+    def __iter__(self) -> _BoundedStream:
+        return self
+
+    def __next__(self) -> Run:
+        try:
+            kind, value = self._events.get(timeout=self._timeout)
+        except queue.Empty:
+            raise AssertionError(f"Generation run stream did not produce a snapshot within {self._timeout}s.") from None
+        if kind == "stop":
+            raise StopIteration
+        if kind == "error":
+            assert isinstance(value, BaseException)
+            raise value
+        assert isinstance(value, Run)
+        return value
+
+
+def _release_all(generator: _GatedGenerator) -> None:
+    for gate in generator.gates:
+        gate.set()
 
 
 def _service(
@@ -129,6 +174,11 @@ def test_start_generation_runs_in_background_and_persists_items_with_provenance_
     assert [item.target_quality_profile.aggregate_target for item in items] == [3.5, 8.5, 3.5, 8.5]
     assert [item.item_type for item in items] == ["user_story", "user_story", "bug", "bug"]
     assert [item.generation_run_id for item in items] == [finished.id] * 4
+    assert [item.id for item in items] == sorted(item.id for item in items)
+    assert len({item.id for item in items}) == 4
+    assert all(isinstance(item.id, int) and item.id > 0 for item in items)
+    assert all(isinstance(item.created_at, datetime) for item in items)
+    assert all(item.created_at.isoformat() for item in items)
     for index, item in enumerate(items):
         assert item.provenance.value == "synthetic"
         assert item.rubric_version_id == rubric_version.id
@@ -149,6 +199,22 @@ def test_start_generation_runs_in_background_and_persists_items_with_provenance_
         "onboarding",
         "billing",
     ]
+
+
+def test_generation_persists_raw_item_id_created_at_and_target_aggregate_score(tmp_path: Path) -> None:
+    service = _service(tmp_path, generator=_InstantGenerator())
+    _activate_rubric(service)
+    run = service.start_generation(_config(count=2, item_types={"user_story": 1}))
+    finished = service.wait_for_generation_run(run.id, timeout=5)
+    items = service.list_project_board_items(run_id=finished.id)
+
+    assert all(isinstance(item.id, int) and item.id > 0 for item in items)
+    assert all(isinstance(item.created_at, datetime) and item.created_at.isoformat() for item in items)
+    with TrainingDatabase(f"sqlite:///{tmp_path / 'training.db'}", migrate=False) as database, database.session() as session:
+        rows = [session.get(ProjectBoardItemRow, item.id) for item in items]
+    assert all(row is not None for row in rows)
+    stored_aggregates = [row.target_aggregate_score for row in rows if row is not None]
+    assert stored_aggregates == pytest.approx([3.5, 8.5])
 
 
 def test_generation_run_status_and_items_survive_service_reopen(tmp_path: Path) -> None:
@@ -174,27 +240,106 @@ def test_generation_stream_reports_live_progress_until_completed(tmp_path: Path)
 
     run = service.start_generation(_config(count=2, item_types={"user_story": 1}))
     assert generator.entered[0].wait(5)
-    stream = service.stream_generation_run(run.id)
-    first = next(stream)
-    assert first.status == RunStatus.RUNNING
-    assert first.completed == 0
-    assert first.total == 2
+    stream = _BoundedStream(service.stream_generation_run(run.id))
+    try:
+        first = next(stream)
+        assert first.status == RunStatus.RUNNING
+        assert first.completed == 0
+        assert first.total == 2
 
-    generator.gates[0].set()
-    assert generator.entered[1].wait(5)
-    second = next(stream)
-    assert second.status == RunStatus.RUNNING
-    assert second.completed == 1
-    assert second.total == 2
+        generator.gates[0].set()
+        assert generator.entered[1].wait(5)
+        second = next(stream)
+        assert second.status == RunStatus.RUNNING
+        assert second.completed == 1
+        assert second.total == 2
 
-    generator.gates[1].set()
-    rest = list(stream)
-    final = rest[-1]
+        generator.gates[1].set()
+        rest = list(stream)
+    finally:
+        _release_all(generator)
+    snapshots = [first, second, *rest]
+    final = snapshots[-1]
     assert final.status == RunStatus.COMPLETED
     assert final.completed == 2
     assert final.total == 2
     assert final.fraction_complete == 1.0
     assert final.is_terminal is True
+    assert [snapshot.completed for snapshot in snapshots] == [0, 1, 2]
+    assert all(left != right for left, right in itertools.pairwise(snapshots))
+
+
+def test_generation_stream_reports_progress_for_each_item_of_a_three_item_run(tmp_path: Path) -> None:
+    generator = _GatedGenerator(count=3)
+    service = _service(tmp_path, generator=generator)
+    _activate_rubric(service)
+
+    run = service.start_generation(_config(count=3, item_types={"user_story": 1}))
+    assert generator.entered[0].wait(5)
+    stream = _BoundedStream(service.stream_generation_run(run.id))
+    snapshots: list[Run] = []
+    try:
+        snapshots.append(next(stream))
+        assert snapshots[-1].status == RunStatus.RUNNING
+        assert snapshots[-1].completed == 0
+        assert snapshots[-1].total == 3
+
+        generator.gates[0].set()
+        assert generator.entered[1].wait(5)
+        snapshots.append(next(stream))
+        assert snapshots[-1].completed == 1
+
+        generator.gates[1].set()
+        assert generator.entered[2].wait(5)
+        snapshots.append(next(stream))
+        assert snapshots[-1].completed == 2
+
+        generator.gates[2].set()
+        snapshots.extend(stream)
+    finally:
+        _release_all(generator)
+    assert [snapshot.completed for snapshot in snapshots[:3]] == [0, 1, 2]
+    assert snapshots[-1].status == RunStatus.COMPLETED
+    assert snapshots[-1].completed == snapshots[-1].total == 3
+    assert all(left != right for left, right in itertools.pairwise(snapshots))
+
+
+def test_generation_stream_reports_failed_terminal_snapshot_after_progress(tmp_path: Path) -> None:
+    generator = _GatedGenerator(count=3, error_at=2)
+    service = _service(tmp_path, generator=generator)
+    _activate_rubric(service)
+
+    run = service.start_generation(_config(count=3, item_types={"user_story": 1}))
+    assert generator.entered[0].wait(5)
+    stream = _BoundedStream(service.stream_generation_run(run.id))
+    snapshots: list[Run] = []
+    try:
+        snapshots.append(next(stream))
+        assert snapshots[-1].status == RunStatus.RUNNING
+        assert snapshots[-1].completed == 0
+
+        generator.gates[0].set()
+        assert generator.entered[1].wait(5)
+        snapshots.append(next(stream))
+        assert snapshots[-1].completed == 1
+
+        generator.gates[1].set()
+        assert generator.entered[2].wait(5)
+        snapshots.append(next(stream))
+        assert snapshots[-1].completed == 2
+
+        generator.gates[2].set()
+        snapshots.extend(stream)
+    finally:
+        _release_all(generator)
+    assert [snapshot.completed for snapshot in snapshots[:3]] == [0, 1, 2]
+    final = snapshots[-1]
+    assert final.status == RunStatus.FAILED
+    assert final.completed == 2
+    assert final.total == 3
+    assert final.error == "generation failed"
+    assert final.is_terminal is True
+    assert all(left != right for left, right in itertools.pairwise(snapshots))
 
 
 def test_failed_generation_run_persists_readable_error_and_does_not_appear_complete(tmp_path: Path) -> None:
@@ -215,6 +360,20 @@ def test_failed_generation_run_persists_readable_error_and_does_not_appear_compl
     items = service.list_project_board_items(run_id=failed.id)
     assert len(items) == 1
     assert len(generator.calls) == 2
+
+
+def test_failed_generation_run_after_multiple_items_reports_true_completed_count(tmp_path: Path) -> None:
+    generator = _InstantGenerator(error_at=2, error=RuntimeError("provider unavailable during generation"))
+    service = _service(tmp_path, generator=generator)
+    _activate_rubric(service)
+
+    run = service.start_generation(_config(count=3, item_types={"user_story": 1}))
+    failed = service.wait_for_generation_run(run.id, timeout=5)
+
+    assert failed.status == RunStatus.FAILED
+    assert failed.completed == 2
+    assert failed.total == 3
+    assert len(service.list_project_board_items(run_id=failed.id)) == 2
 
 
 def test_unconfigured_generation_collaborator_fails_run_with_readable_config_error(tmp_path: Path) -> None:
@@ -285,15 +444,38 @@ def test_get_unknown_generation_run_raises_readable_error(tmp_path: Path) -> Non
         service.stream_generation_run(99)
 
 
-def test_streaming_completed_run_yields_final_snapshot_immediately(tmp_path: Path) -> None:
+def test_streaming_completed_run_yields_final_snapshot_immediately(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     service = _service(tmp_path, generator=_InstantGenerator())
     _activate_rubric(service)
     run = service.start_generation(_config(count=1, item_types={"user_story": 1}))
     finished = service.wait_for_generation_run(run.id, timeout=5)
+    calls: list[int] = []
+    original_get_generation_run = service.get_generation_run
 
-    snapshots = list(service.stream_generation_run(run.id))
+    def counting_get_generation_run(run_id: int) -> Run:
+        calls.append(run_id)
+        if len(calls) > 1:
+            raise AssertionError("A terminal generation run must not be polled again.")
+        return original_get_generation_run(run_id)
+
+    monkeypatch.setattr(service, "get_generation_run", counting_get_generation_run)
+    snapshots = list(_BoundedStream(service.stream_generation_run(run.id)))
 
     assert snapshots == [finished]
+    assert calls == [run.id]
+
+
+def test_streaming_failed_run_yields_final_snapshot_immediately(tmp_path: Path) -> None:
+    generator = _InstantGenerator(error_at=0, error=RuntimeError("generation failed"))
+    service = _service(tmp_path, generator=generator)
+    _activate_rubric(service)
+    run = service.start_generation(_config(count=1, item_types={"user_story": 1}))
+    failed = service.wait_for_generation_run(run.id, timeout=5)
+
+    snapshots = list(_BoundedStream(service.stream_generation_run(run.id)))
+
+    assert snapshots == [failed]
+    assert failed.status == RunStatus.FAILED
 
 
 def test_list_project_board_items_filters_by_synthetic_provenance(tmp_path: Path) -> None:

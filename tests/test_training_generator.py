@@ -87,6 +87,27 @@ def test_llm_generator_prompts_with_target_profile_item_type_form_topic_and_rubr
     assert content.description == "As an admin, I want SSO so that users can sign in."
 
 
+def test_llm_generator_renders_the_anchor_for_boundary_target_scores() -> None:
+    predictor = _predictor(SimpleNamespace(title="Crash on start", description="The app crashes when launched."))
+    generator = LLMSyntheticItemGenerator(model_name="strong-model", predictor=predictor)
+    request = GenerationRequest(
+        rubric_version=_rubric_version(),
+        target=GenerationTarget(
+            quality_profile=QualityProfile(targets={"Clarity": 10, "Scope": 1}),
+            item_type="bug",
+            topic="reliability",
+        ),
+    )
+
+    generator.generate(request)
+
+    profile_prompt = predictor.calls[0]["quality_profile"]
+    assert isinstance(profile_prompt, str)
+    assert "- Clarity: target 10/10 (The item is easy to understand.) Anchor at 10: Clarity anchor 10" in profile_prompt
+    assert "- Scope: target 1/10 (The item stays bounded.) Anchor at 1: Scope anchor 1" in profile_prompt
+    assert "Clarity anchor 11" not in profile_prompt
+
+
 def test_llm_generator_says_no_specific_form_for_other_item_types() -> None:
     predictor = _predictor(SimpleNamespace(title="Crash on start", description="The app crashes when launched."))
     generator = LLMSyntheticItemGenerator(model_name="strong-model", predictor=predictor)

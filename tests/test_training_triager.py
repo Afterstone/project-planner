@@ -177,6 +177,36 @@ def test_baseline_triager_uses_lm_context_and_builds_lm_lazily_once(monkeypatch:
     assert contexts == [{"lm": sentinel_lm}] * 4
 
 
+def test_baseline_triager_uses_configured_lm_for_format_adherence(monkeypatch: pytest.MonkeyPatch) -> None:
+    sentinel_lm = object()
+    contexts: list[dict[str, object]] = []
+    format_calls: list[dict[str, str]] = []
+
+    class _RecordingContext:
+        def __init__(self, **kwargs: object) -> None:
+            contexts.append(kwargs)
+
+        def __enter__(self) -> None:
+            return None
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr(dspy, "context", _RecordingContext)
+    triager = BaselineTriager(
+        predictor_factory=lambda rubric_dimension: RecordingPredictor(SimpleNamespace(score=6, feedback="Okay.")),
+        format_predictor=RecordingPredictor(SimpleNamespace(passes_format=True), format_calls),
+        lm_factory=lambda: sentinel_lm,  # type: ignore[arg-type,return-value]
+    )
+
+    evaluation = triager.evaluate(_item("user_story"), _rubric(dimension("Clarity")))
+
+    assert evaluation.format_adherence is True
+    assert len(format_calls) == 1
+    assert len(contexts) == 2
+    assert all(context == {"lm": sentinel_lm} for context in contexts)
+
+
 def test_baseline_triager_surfaces_config_error_before_calling_predictors() -> None:
     factory_calls: list[RubricDimension] = []
 
