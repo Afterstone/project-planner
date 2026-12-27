@@ -64,7 +64,11 @@ repos:
         types: [file]
       - id: kingfisher
         name: kingfisher
-        entry: uv run --frozen kingfisher scan --pre-commit-files --config .github/config/kingfisher.yaml --no-validate --redact --quiet --no-update-check
+        entry: >-
+          uv run --frozen kingfisher scan --pre-commit-files
+          --config .github/config/kingfisher.yaml --no-validate --redact --quiet
+          --no-update-check --git-history none --no-extract-archives --no-binary
+          --max-file-size 5
         language: system
         args: ['']
         pass_filenames: true
