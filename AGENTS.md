@@ -15,3 +15,7 @@ Canonical triage roles mapped to matching default label strings (`needs-triage`,
 ### Domain docs
 
 Single-context: one glossary at `docs/GLOSSARY.md` and ADRs in `docs/adr/`. See `docs/agents/domain.md`.
+
+### Gotchas
+
+Known pitfalls and workarounds: see `docs/agents/gotchas.md`.
