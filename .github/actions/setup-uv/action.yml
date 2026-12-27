@@ -12,13 +12,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Set up secrets scanning
-      if: ${{ github.workflow == 'Security / Secrets scanning' }}
-      uses: $/.github/actions/setup-secrets-scan
-      with:
-        python-version: ${{ inputs.python-version }}
     - name: Install uv
-      if: ${{ github.workflow != 'Security / Secrets scanning' }}
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       with:
         enable-cache: true
@@ -26,10 +20,9 @@ runs:
         cache-python: true
         python-version: ${{ inputs.python-version }}
     - name: Install Python
-      if: ${{ github.workflow != 'Security / Secrets scanning' }}
       run: uv python install
       shell: bash
     - name: Sync dependencies
-      if: ${{ inputs.sync == 'true' && github.workflow != 'Security / Secrets scanning' }}
+      if: inputs.sync == 'true'
       run: uv sync --frozen
       shell: bash
