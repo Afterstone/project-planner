@@ -180,7 +180,7 @@ environment variables only. A relative `JUDGE_RULES_FILE` is resolved from the w
 | `LMSTUDIO_MODEL` | — | Model id loaded in LM Studio |
 | `OLLAMA_BASE_URL` | `http://localhost:11434/v1` | Ollama OpenAI-compatible server |
 | `OLLAMA_MODEL` | — | Installed Ollama model, e.g. `qwen3:8b` |
-| `LLM_STRONG_PROVIDER` | `LLM_PROVIDER` | Optional provider override for the strong role (**Rubric** discovery, generation, **Grading**) |
+| `LLM_STRONG_PROVIDER` | `LLM_PROVIDER` | Optional provider override for the strong role (**Rubric** discovery, **Synthetic Project Board Item** generation, **Grading**) |
 | `LLM_STRONG_MODEL` | — | Model id required when building the strong-role client |
 | `LLM_STRONG_TEMPERATURE` | `LLM_TEMPERATURE` | Optional temperature override for the strong role |
 | `LLM_STRONG_MAX_TOKENS` | `LLM_MAX_TOKENS` | Optional max-token override for the strong role |
@@ -225,6 +225,12 @@ DSPy is configured in `src/project_planner/llm.py` using its native routes:
 - **LM Studio** — `dspy.LM("openai/<LMSTUDIO_MODEL>", api_base=LMSTUDIO_BASE_URL, model_type="chat")`
 
 To switch providers, change `LLM_PROVIDER` and the corresponding model.
+
+Existing review and refinement use `build_lm()` with this shared configuration. The synthetic
+training vertical builds independent clients with `build_role_lm("strong")` and
+`build_role_lm("triager")`: each role requires its own `LLM_STRONG_MODEL` or `LLM_TRIAGER_MODEL`,
+while provider, generation options, credentials, and base URLs default to the shared settings
+above and can be overridden per role via the `LLM_STRONG_*` and `LLM_TRIAGER_*` variables.
 
 ## Command line
 

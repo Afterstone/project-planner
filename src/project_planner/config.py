@@ -83,9 +83,9 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str | None = None
 
-    # Role-specific LLM overrides. The strong role covers Rubric discovery, generation,
-    # and Grading; the Triager role covers Triage. Provider and options fall back to the
-    # shared LLM configuration above, while each role must configure its own model.
+    # Role-specific LLM overrides. The strong role covers Rubric discovery, Synthetic Project
+    # Board Item generation, and Grading; the Triager role covers Triage. Provider and options
+    # fall back to the shared LLM configuration above, while each role must configure its own model.
     # Values are validated when the role client is built so an unused or invalid role
     # never stops the existing review/refinement configuration from loading.
     llm_strong_provider: str | None = None

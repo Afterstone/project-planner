@@ -295,6 +295,62 @@ def test_role_provider_and_options_default_to_existing_llm_configuration() -> No
     assert triager.kwargs["reasoning_effort"] == "medium"
 
 
+def test_role_supports_lmstudio_provider_and_options() -> None:
+    settings = _settings(
+        llm_provider="openrouter",
+        openrouter_api_key="sk-or-test",
+        openrouter_model="anthropic/claude-sonnet-5.6",
+        lmstudio_api_key="custom-local-key",
+        llm_strong_provider="lmstudio",
+        llm_strong_model="lmstudio/qwen/qwen3-8b",
+        llm_strong_temperature=0.3,
+        llm_strong_max_tokens=512,
+    )
+
+    strong = build_role_lm("strong", settings)
+
+    selection = select_backend(strong)
+    assert selection.resolution is not None
+    assert selection.resolution.provider == "openai-chat"
+    assert selection.resolution.model == "qwen/qwen3-8b"
+    assert selection.clients["api_base"] == "http://localhost:1234/v1"
+    assert selection.clients["api_key"] == "custom-local-key"
+    assert strong.kwargs["temperature"] == 0.3
+    assert strong.kwargs["max_tokens"] == 512
+
+
+def test_build_role_lm_reads_role_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("OPENROUTER_MODEL", "anthropic/claude-sonnet-5.6")
+    monkeypatch.setenv("LLM_STRONG_PROVIDER", "openrouter")
+    monkeypatch.setenv("LLM_STRONG_MODEL", "anthropic/claude-opus-3.5")
+    monkeypatch.setenv("LLM_STRONG_TEMPERATURE", "0.0")
+    monkeypatch.setenv("LLM_STRONG_MAX_TOKENS", "2048")
+    monkeypatch.setenv("LLM_STRONG_REASONING_EFFORT", "none")
+    monkeypatch.setenv("LLM_TRIAGER_PROVIDER", "openrouter")
+    monkeypatch.setenv("LLM_TRIAGER_MODEL", "deepseek/deepseek-v4.1-flash")
+    monkeypatch.setenv("LLM_TRIAGER_TEMPERATURE", "0.15")
+    monkeypatch.setenv("LLM_TRIAGER_MAX_TOKENS", "1024")
+    monkeypatch.setenv("LLM_TRIAGER_REASONING_EFFORT", "minimal")
+
+    strong = build_role_lm("strong")
+    triager = build_role_lm("triager")
+
+    strong_selection = select_backend(strong)
+    assert strong_selection.resolution is not None
+    assert strong_selection.resolution.provider == "openrouter"
+    assert strong_selection.resolution.model == "anthropic/claude-opus-3.5"
+
+    triager_selection = select_backend(triager)
+    assert triager_selection.resolution is not None
+    assert triager_selection.resolution.provider == "openrouter"
+    assert triager_selection.resolution.model == "deepseek/deepseek-v4.1-flash"
+    assert triager.kwargs["temperature"] == 0.15
+    assert triager.kwargs["max_tokens"] == 1024
+    assert triager.kwargs["reasoning_effort"] == "minimal"
+
+
 def test_role_model_strips_provider_prefix() -> None:
     settings = _settings(
         llm_provider="openrouter",
