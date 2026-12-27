@@ -79,7 +79,7 @@ def _provenance_values(enum_class: type[Provenance]) -> list[str]:
     return [member.value for member in enum_class]
 
 
-def _provenance_enum() -> Enum:
+def _provenance_column_type() -> Enum:
     return Enum(
         Provenance,
         name="ck_project_board_items_provenance",
@@ -98,7 +98,7 @@ class ProjectBoardItemRow(SQLModel, table=True):
     item_type: str
     title: str
     description: str = Field(default="")
-    provenance: Provenance = Field(sa_column=Column(_provenance_enum(), nullable=False, index=True))
+    provenance: Provenance = Field(sa_column=Column(_provenance_column_type(), nullable=False, index=True))
     provenance_metadata: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     rubric_version_id: int | None = Field(default=None, foreign_key="rubric_versions.id", index=True)
     created_at: datetime = Field(default_factory=utc_now, sa_column=Column(DateTime(timezone=True), nullable=False))
