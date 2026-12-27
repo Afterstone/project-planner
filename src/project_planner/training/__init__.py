@@ -3,12 +3,21 @@
 from project_planner.training.assembly import TrainingAssembly
 from project_planner.training.db import TrainingDatabase, upgrade_database
 from project_planner.training.errors import (
+    GenerationValidationError,
     NoActiveRubricVersionError,
     RubricValidationError,
     RubricVersionNotFoundError,
+    RunNotFoundError,
     TrainingError,
     TriageResultNotFoundError,
     TriageValidationError,
+)
+from project_planner.training.generator import (
+    GeneratedItemContent,
+    GenerationRequest,
+    LLMSyntheticItemGenerator,
+    SyntheticItemGenerationSignature,
+    SyntheticItemGenerator,
 )
 from project_planner.training.models import (
     ANCHOR_COUNT,
@@ -16,9 +25,13 @@ from project_planner.training.models import (
     EXPECTED_WRITING_FORMS,
     MAX_SCORE,
     MIN_SCORE,
+    ProjectBoardItem,
     Provenance,
+    QualityProfile,
     RubricDimension,
     RubricVersion,
+    Run,
+    RunStatus,
     TriageDimensionResult,
     TriageEvaluation,
     TriageItem,
@@ -30,6 +43,13 @@ from project_planner.training.rubric_model import (
     LLMRubricDeriver,
     RubricDeriver,
     RubricDiscoverySignature,
+)
+from project_planner.training.sampling import (
+    ITEM_TYPES,
+    GenerationTarget,
+    SamplingConfig,
+    SamplingStrategy,
+    StratifiedSamplingStrategy,
 )
 from project_planner.training.service import TrainingService
 from project_planner.training.triager import (
@@ -46,6 +66,7 @@ __all__ = [
     "ANCHOR_COUNT",
     "BASELINE_TRIAGER_ARTIFACT",
     "EXPECTED_WRITING_FORMS",
+    "ITEM_TYPES",
     "MAX_SCORE",
     "MIN_SCORE",
     "BaselineTriager",
@@ -53,15 +74,30 @@ __all__ = [
     "DimensionPredictorFactory",
     "FormatAdherencePredictor",
     "FormatAdherenceSignature",
+    "GeneratedItemContent",
+    "GenerationRequest",
+    "GenerationTarget",
+    "GenerationValidationError",
     "LLMRubricDeriver",
+    "LLMSyntheticItemGenerator",
     "NoActiveRubricVersionError",
+    "ProjectBoardItem",
     "Provenance",
+    "QualityProfile",
     "RubricDeriver",
     "RubricDimension",
     "RubricDiscoverySignature",
     "RubricValidationError",
     "RubricVersion",
     "RubricVersionNotFoundError",
+    "Run",
+    "RunNotFoundError",
+    "RunStatus",
+    "SamplingConfig",
+    "SamplingStrategy",
+    "StratifiedSamplingStrategy",
+    "SyntheticItemGenerationSignature",
+    "SyntheticItemGenerator",
     "TrainingAssembly",
     "TrainingDatabase",
     "TrainingError",

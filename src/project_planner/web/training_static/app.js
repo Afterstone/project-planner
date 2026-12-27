@@ -1,6 +1,8 @@
 "use strict";
 
 const ANCHOR_COUNT = 10;
+const ITEM_TYPES = ["user_story", "bug", "incident", "change_request", "issue"];
+const DEFAULT_PROFILE_SCORES = [3, 6, 9];
 
 const state = {
   activeVersion: null,
@@ -9,6 +11,11 @@ const state = {
   busy: false,
   triageResults: [],
   currentTriageId: null,
+  generationRuns: [],
+  generationItems: [],
+  currentRunId: null,
+  runStream: null,
+  profileSignature: null,
 };
 
 const els = {};
@@ -152,6 +159,8 @@ function renderActiveRubric() {
     els.activeRubric.append(mutedMessage("No active Rubric Version yet. Regenerate one from the judge rules to begin."));
     applyBadge(els.activeBadge, "None");
     renderTriageRubricBadge();
+    renderGenerationRubricBadge();
+    ensureSamplingProfiles();
     return;
   }
   applyBadge(els.activeBadge, `v${active.version_number} active`, "active");
@@ -162,6 +171,8 @@ function renderActiveRubric() {
     els.activeRubric.append(dimensionCard(dimension));
   }
   renderTriageRubricBadge();
+  renderGenerationRubricBadge();
+  ensureSamplingProfiles();
 }
 
 function renderVersions() {
@@ -405,12 +416,427 @@ function renderTriage() {
   renderTriageHistory();
 }
 
+function renderGenerationRubricBadge() {
+  if (!els.generationRubricBadge) return;
+  if (!state.activeVersion) {
+    applyBadge(els.generationRubricBadge, "No active Rubric Version");
+    return;
+  }
+  applyBadge(els.generationRubricBadge, `Rubric Version v${state.activeVersion.version_number} active`, "active");
+}
+
+function itemTypeTitle(value) {
+  const label = itemTypeLabel(value);
+  return label ? label.charAt(0).toUpperCase() + label.slice(1) : label;
+}
+
+function initItemTypeMix() {
+  if (!els.itemTypeMix) return;
+  els.itemTypeMix.replaceChildren();
+  for (const itemType of ITEM_TYPES) {
+    const label = document.createElement("label");
+    label.className = "mix-field";
+    const name = document.createElement("span");
+    name.textContent = itemTypeTitle(itemType);
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = "0";
+    input.step = "1";
+    input.value = "1";
+    input.required = true;
+    input.dataset.itemType = itemType;
+    label.append(name, input);
+    els.itemTypeMix.append(label);
+  }
+}
+
+function activeDimensionSignature(active) {
+  return `${active.id}:${active.dimensions.map((dimension) => dimension.name).join("|")}`;
+}
+
+function updateProfileAggregate(card) {
+  const target = card.querySelector(".profile-aggregate strong");
+  if (!target) return;
+  const scores = [...card.querySelectorAll("[data-dimension]")].map((input) => Number(input.value));
+  if (scores.length === 0 || scores.some((score) => !Number.isInteger(score) || score < 1 || score > 10)) {
+    target.textContent = "—";
+    return;
+  }
+  target.textContent = formatAggregateScore(scores.reduce((total, score) => total + score, 0) / scores.length);
+}
+
+function createProfileCard(dimensions, scores = {}) {
+  const card = document.createElement("article");
+  card.className = "profile-card";
+  card.dataset.profile = "true";
+
+  const head = document.createElement("div");
+  head.className = "editor-dimension-head";
+  const heading = document.createElement("strong");
+  heading.textContent = `Quality Profile ${els.qualityProfiles.querySelectorAll("[data-profile]").length + 1}`;
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "remove-profile-button";
+  remove.textContent = "Remove";
+  remove.addEventListener("click", () => card.remove());
+  head.append(heading, remove);
+
+  const grid = document.createElement("div");
+  grid.className = "profile-scores";
+  for (const dimension of dimensions) {
+    const label = document.createElement("label");
+    label.textContent = dimension.name;
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = "1";
+    input.max = "10";
+    input.step = "1";
+    input.required = true;
+    input.dataset.dimension = dimension.name;
+    input.value = String(scores[dimension.name] ?? 5);
+    input.addEventListener("input", () => updateProfileAggregate(card));
+    label.append(input);
+    grid.append(label);
+  }
+
+  const aggregate = document.createElement("p");
+  aggregate.className = "muted profile-aggregate";
+  aggregate.append("Aggregate target: ");
+  const strong = document.createElement("strong");
+  aggregate.append(strong, " / 10");
+
+  card.append(head, grid, aggregate);
+  updateProfileAggregate(card);
+  return card;
+}
+
+function ensureSamplingProfiles() {
+  if (!els.qualityProfiles) return;
+  const active = state.activeVersion;
+  if (!active) {
+    state.profileSignature = null;
+    els.qualityProfiles.replaceChildren(mutedMessage("Derive or activate a Rubric Version on the Rubric view before configuring Quality Profiles."));
+    return;
+  }
+  const signature = activeDimensionSignature(active);
+  if (state.profileSignature === signature && els.qualityProfiles.querySelector("[data-profile]")) return;
+  state.profileSignature = signature;
+  els.qualityProfiles.replaceChildren();
+  for (const score of DEFAULT_PROFILE_SCORES) {
+    const scores = {};
+    for (const dimension of active.dimensions) {
+      scores[dimension.name] = score;
+    }
+    els.qualityProfiles.append(createProfileCard(active.dimensions, scores));
+  }
+}
+
+function addProfile() {
+  if (!state.activeVersion) {
+    showError(new ApiError("Derive or activate a Rubric Version on the Rubric view before adding a Quality Profile."));
+    return;
+  }
+  els.qualityProfiles.append(createProfileCard(state.activeVersion.dimensions));
+}
+
+function collectSamplingPayload() {
+  if (!state.activeVersion) {
+    throw new ApiError("Derive or activate a Rubric Version on the Rubric view before starting generation.");
+  }
+  const count = Number(els.samplingCount.value);
+  if (!Number.isInteger(count) || count < 1) {
+    throw new ApiError("Sampling count must be a positive whole number.");
+  }
+  const itemTypes = {};
+  for (const input of els.itemTypeMix.querySelectorAll("[data-item-type]")) {
+    const weight = Number(input.value);
+    if (!Number.isInteger(weight) || weight < 0) {
+      throw new ApiError("Item Type mix weights must be whole numbers of 0 or more.");
+    }
+    if (weight > 0) itemTypes[input.dataset.itemType] = weight;
+  }
+  if (Object.keys(itemTypes).length === 0) {
+    throw new ApiError("Include at least one Item Type with a positive mix weight.");
+  }
+  const topics = els.samplingTopics.value
+    .split(/[\n,]/)
+    .map((topic) => topic.trim())
+    .filter(Boolean);
+  if (topics.length === 0) {
+    throw new ApiError("Provide at least one sampling topic.");
+  }
+  const qualityProfiles = [];
+  for (const card of els.qualityProfiles.querySelectorAll("[data-profile]")) {
+    const targets = {};
+    for (const input of card.querySelectorAll("[data-dimension]")) {
+      const score = Number(input.value);
+      if (!Number.isInteger(score) || score < 1 || score > 10) {
+        throw new ApiError(`Quality Profile target for ${input.dataset.dimension} must be a whole number from 1 to 10.`);
+      }
+      targets[input.dataset.dimension] = score;
+    }
+    qualityProfiles.push({ targets });
+  }
+  if (qualityProfiles.length === 0) {
+    throw new ApiError("Add at least one Quality Profile.");
+  }
+  return { count, item_types: itemTypes, topics, quality_profiles: qualityProfiles };
+}
+
+function upsertRun(run) {
+  const index = state.generationRuns.findIndex((candidate) => candidate.id === run.id);
+  if (index === -1) {
+    state.generationRuns = [...state.generationRuns, run];
+    return;
+  }
+  const next = [...state.generationRuns];
+  next[index] = run;
+  state.generationRuns = next;
+}
+
+function runStatusVariant(status) {
+  if (status === "completed") return "active";
+  if (status === "failed") return "fail";
+  return "";
+}
+
+function runStatusLabel(status) {
+  const label = String(status || "");
+  return label ? label.charAt(0).toUpperCase() + label.slice(1) : label;
+}
+
+function renderGenerationRun() {
+  if (!els.generationRun) return;
+  const run = state.generationRuns.find((candidate) => candidate.id === state.currentRunId);
+  els.generationRun.replaceChildren();
+  if (!run) {
+    applyBadge(els.runStatusBadge, "No Run");
+    els.generationRun.append(mutedMessage("Start a generation Run to see live progress here."));
+    return;
+  }
+  applyBadge(els.runStatusBadge, runStatusLabel(run.status), runStatusVariant(run.status));
+  const progress = run.progress || { completed: 0, total: run.total || 0 };
+  const total = Number(progress.total || 0);
+  const completed = Number(progress.completed || 0);
+  const percent = total > 0 ? Math.round((completed / total) * 100) : run.status === "completed" ? 100 : 0;
+
+  const summary = document.createElement("div");
+  summary.className = "triage-summary";
+  const meta = mutedMessage(
+    `Run #${run.id} · ${runStatusLabel(run.status)} · ${completed} / ${total} items · created ${formatDate(run.created_at)}`,
+  );
+  const timing = [];
+  if (run.started_at) timing.push(`started ${formatDate(run.started_at)}`);
+  if (run.finished_at) timing.push(`finished ${formatDate(run.finished_at)}`);
+  if (timing.length > 0) meta.textContent += ` · ${timing.join(" · ")}`;
+
+  const bar = document.createElement("div");
+  bar.className = "run-progress";
+  bar.setAttribute("role", "progressbar");
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", String(total));
+  bar.setAttribute("aria-valuenow", String(completed));
+  const fill = document.createElement("div");
+  fill.className = "run-progress-bar";
+  fill.style.width = `${percent}%`;
+  bar.append(fill);
+  summary.append(meta, bar);
+  els.generationRun.append(summary);
+
+  if (run.error) {
+    const error = document.createElement("div");
+    error.className = "run-error";
+    const label = document.createElement("strong");
+    label.textContent = "Run error: ";
+    error.append(label, document.createTextNode(run.error));
+    els.generationRun.append(error);
+  }
+}
+
+function renderRunHistory() {
+  if (!els.runHistory) return;
+  els.runHistory.replaceChildren();
+  if (state.generationRuns.length === 0) return;
+  for (const run of [...state.generationRuns].reverse()) {
+    const row = document.createElement("div");
+    row.className = "version-row";
+
+    const meta = document.createElement("div");
+    meta.className = "version-meta";
+    const name = document.createElement("strong");
+    name.textContent = `Run #${run.id}`;
+    const progress = run.progress || { completed: 0, total: run.total || 0 };
+    const details = document.createElement("span");
+    details.className = "version-dimensions";
+    details.textContent = `${progress.completed} / ${progress.total} · ${formatDate(run.created_at)}`;
+    meta.append(name, createBadge(runStatusLabel(run.status), runStatusVariant(run.status)), details);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const view = document.createElement("button");
+    view.type = "button";
+    view.textContent = run.id === state.currentRunId ? "Viewing" : "View";
+    view.addEventListener("click", () => {
+      state.currentRunId = run.id;
+      renderGenerationRun();
+      renderRunHistory();
+      if (run.status === "pending" || run.status === "running") attachRunStream(run.id);
+    });
+    actions.append(view);
+
+    row.append(meta, actions);
+    els.runHistory.append(row);
+  }
+}
+
+function renderGenerationItems() {
+  if (!els.generationItems) return;
+  els.generationItems.replaceChildren();
+  const items = state.generationItems || [];
+  applyBadge(els.itemCountBadge, `${items.length} item${items.length === 1 ? "" : "s"}`);
+  if (items.length === 0) {
+    els.generationItems.append(mutedMessage("No generated items yet."));
+    return;
+  }
+  for (const item of [...items].reverse()) {
+    const card = document.createElement("article");
+    card.className = "generated-item";
+
+    const head = document.createElement("div");
+    head.className = "dimension-head";
+    const title = document.createElement("h3");
+    title.textContent = item.title;
+    head.append(title, createBadge(itemTypeTitle(item.item_type)));
+
+    const description = document.createElement("p");
+    description.className = "generated-description";
+    description.textContent = item.description;
+
+    const profile = item.target_quality_profile;
+    const profileParts = profile
+      ? Object.entries(profile.targets)
+          .map(([name, score]) => `${name}: ${score}/10`)
+          .join(", ")
+      : "—";
+    const aggregate = profile ? `${formatAggregateScore(profile.aggregate_target)}/10` : "—";
+    const metadata = item.provenance_metadata || {};
+    const context = metadata.sampling_context || {};
+    const target = context.target || {};
+    const meta = mutedMessage(
+      `Target Quality Profile: ${profileParts} · Aggregate target: ${aggregate} · Rubric Version #${item.rubric_version_id} · Provenance: ${item.provenance} · Generator: ${metadata.generator_model || "unknown"} · Strategy: ${context.strategy || "unknown"} · Topic: ${target.topic || "—"} · Run #${item.generation_run_id}`,
+    );
+    meta.classList.add("generated-meta");
+
+    const badges = document.createElement("div");
+    badges.className = "triage-badges";
+    badges.append(createBadge(`Item Type: ${itemTypeTitle(item.item_type)}`), createBadge(`Run #${item.generation_run_id}`));
+
+    card.append(head, description, meta, badges);
+    els.generationItems.append(card);
+  }
+}
+
+function closeRunStream() {
+  if (state.runStream) {
+    state.runStream.close();
+    state.runStream = null;
+  }
+}
+
+function attachRunStream(runId) {
+  closeRunStream();
+  if (typeof EventSource === "undefined") return;
+  const stream = new EventSource(apiUrl(`api/generation/runs/${runId}/stream`));
+  state.runStream = stream;
+
+  const updateRunFromEvent = (event) => {
+    let payload;
+    try {
+      payload = JSON.parse(event.data);
+    } catch {
+      return null;
+    }
+    if (payload && payload.run) {
+      upsertRun(payload.run);
+      if (state.currentRunId === null) state.currentRunId = payload.run.id;
+      renderGenerationRun();
+      renderRunHistory();
+    }
+    return payload;
+  };
+
+  stream.addEventListener("progress", (event) => {
+    const payload = updateRunFromEvent(event);
+    if (!payload || !payload.run) return;
+    loadGeneration({ resumeStream: false }).catch(showError);
+  });
+  stream.addEventListener("done", (event) => {
+    updateRunFromEvent(event);
+    closeRunStream();
+    loadGeneration({ resumeStream: false }).catch(showError);
+  });
+  stream.addEventListener("failed", (event) => {
+    const payload = updateRunFromEvent(event);
+    if (payload && payload.error) {
+      showError(new ApiError(payload.error.message, payload.error.hint, payload.error.code));
+    }
+    closeRunStream();
+    loadGeneration({ resumeStream: false }).catch(showError);
+  });
+}
+
+async function loadGeneration(options = {}) {
+  const { resumeStream = true } = options;
+  const data = await requestJson("api/generation");
+  state.generationRuns = data.runs || [];
+  state.generationItems = data.items || [];
+  if (state.currentRunId === null || !state.generationRuns.some((run) => run.id === state.currentRunId)) {
+    state.currentRunId = state.generationRuns.length > 0 ? state.generationRuns[state.generationRuns.length - 1].id : null;
+  }
+  renderGenerationRun();
+  renderRunHistory();
+  renderGenerationItems();
+  const run = state.generationRuns.find((candidate) => candidate.id === state.currentRunId);
+  if (resumeStream && run && (run.status === "pending" || run.status === "running")) {
+    attachRunStream(run.id);
+  }
+}
+
+async function submitSampling(event) {
+  event.preventDefault();
+  clearError();
+  let payload;
+  try {
+    payload = collectSamplingPayload();
+  } catch (error) {
+    showError(error);
+    return;
+  }
+  setBusy(true);
+  try {
+    const data = await requestJson("api/generation/runs", { method: "POST", body: JSON.stringify(payload) });
+    const run = data.run;
+    upsertRun(run);
+    state.currentRunId = run.id;
+    renderGenerationRun();
+    renderRunHistory();
+    attachRunStream(run.id);
+    await loadGeneration({ resumeStream: false });
+  } catch (error) {
+    showError(error);
+  } finally {
+    setBusy(false);
+  }
+}
+
 function switchView(viewName) {
-  const showRubric = viewName !== "triage";
-  els.rubricView.hidden = !showRubric;
-  els.triageView.hidden = showRubric;
+  const normalized = ["rubric", "generate", "triage"].includes(viewName) ? viewName : "rubric";
+  els.rubricView.hidden = normalized !== "rubric";
+  els.generateView.hidden = normalized !== "generate";
+  els.triageView.hidden = normalized !== "triage";
+  if (normalized === "generate") ensureSamplingProfiles();
   for (const tab of document.querySelectorAll("[data-view]")) {
-    const active = tab.dataset.view === (showRubric ? "rubric" : "triage");
+    const active = tab.dataset.view === normalized;
     tab.classList.toggle("active", active);
     if (active) {
       tab.setAttribute("aria-current", "page");
@@ -500,15 +926,28 @@ function init() {
   els.editorSection = document.getElementById("editor-section");
   els.editorDimensions = document.getElementById("editor-dimensions");
   els.rubricView = document.getElementById("rubric-view");
+  els.generateView = document.getElementById("generate-view");
   els.triageView = document.getElementById("triage-view");
   els.triageRubricBadge = document.getElementById("triage-rubric-badge");
+  els.generationRubricBadge = document.getElementById("generation-rubric-badge");
   els.triageForm = document.getElementById("triage-form");
   els.triageTitle = document.getElementById("triage-title");
   els.triageDescription = document.getElementById("triage-description");
   els.triageItemType = document.getElementById("triage-item-type");
   els.triageResult = document.getElementById("triage-result");
   els.triageHistory = document.getElementById("triage-history");
+  els.samplingForm = document.getElementById("sampling-form");
+  els.samplingCount = document.getElementById("sampling-count");
+  els.samplingTopics = document.getElementById("sampling-topics");
+  els.itemTypeMix = document.getElementById("item-type-mix");
+  els.qualityProfiles = document.getElementById("quality-profiles");
+  els.generationRun = document.getElementById("generation-run");
+  els.runStatusBadge = document.getElementById("run-status-badge");
+  els.runHistory = document.getElementById("run-history");
+  els.generationItems = document.getElementById("generation-items");
+  els.itemCountBadge = document.getElementById("item-count-badge");
 
+  initItemTypeMix();
   document.getElementById("derive-button").addEventListener("click", deriveRubric);
   document.getElementById("edit-button").addEventListener("click", () => openEditor(state.activeVersion));
   document.getElementById("add-dimension-button").addEventListener("click", () => {
@@ -519,13 +958,16 @@ function init() {
     state.editing = false;
     els.editorSection.hidden = true;
   });
+  document.getElementById("add-profile-button").addEventListener("click", addProfile);
   for (const tab of document.querySelectorAll("[data-view]")) {
     tab.addEventListener("click", () => switchView(tab.dataset.view));
   }
   els.triageForm.addEventListener("submit", submitTriage);
+  els.samplingForm.addEventListener("submit", submitSampling);
 
   loadRubric().catch(showError);
   loadTriage().catch(showError);
+  loadGeneration().catch(showError);
 }
 
 document.addEventListener("DOMContentLoaded", init);

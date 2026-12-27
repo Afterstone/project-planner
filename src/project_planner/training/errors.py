@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 __all__ = [
+    "GenerationValidationError",
     "NoActiveRubricVersionError",
     "RubricValidationError",
     "RubricVersionNotFoundError",
+    "RunNotFoundError",
     "TrainingError",
     "TriageResultNotFoundError",
     "TriageValidationError",
@@ -14,6 +16,14 @@ __all__ = [
 
 class TrainingError(RuntimeError):
     """Base error raised by the synthetic training vertical."""
+
+
+class GenerationValidationError(TrainingError):
+    """Raised when generation sampling settings or model output are invalid."""
+
+
+class RunNotFoundError(TrainingError):
+    """Raised when a persisted **Run** is requested but does not exist."""
 
 
 class RubricValidationError(TrainingError):

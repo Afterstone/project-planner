@@ -413,14 +413,16 @@ review/refinement dashboard, which is unchanged.
 
 The vertical's single SQLite database is initialized and upgraded through Alembic migrations on
 first use (`src/project_planner/training/migrations/`). It stores **Project Board Item** records
-with a real/synthetic **Provenance** discriminator, **Rubric Versions**, and their quality
-dimensions (descriptors plus 1–10 anchors), plus persisted **Triage** results with their
-per-dimension scores and feedback, **Rubric Version** reference, and baseline artifact marker.
+with a real/synthetic **Provenance** discriminator, target **Quality Profile** scores, generator
+model and sampling context metadata, **Rubric Versions**, and their quality dimensions
+(descriptors plus 1–10 anchors), plus persisted **Triage** results with their per-dimension
+scores and feedback, **Rubric Version** reference, and baseline artifact marker, and persisted
+**Runs** with status, progress, timestamps, configuration, and readable errors.
 Set `TRAINING_DATABASE_URL` to use another SQLite file.
 
 `TrainingService` in `training/service.py` is the single application service facade (kept
-CLI-ready for later). The training page at `/training/` has **Rubric** and **Triage** views.
-The **Rubric** view lets you:
+CLI-ready for later). The training page at `/training/` has **Rubric**, **Generate/grade**, and
+**Triage** views. The **Rubric** view lets you:
 
 - View the active **Rubric Version** and version history.
 - Regenerate a new active **Rubric Version** from the current judge rules using the
@@ -429,6 +431,20 @@ The **Rubric** view lets you:
   **Rubric Version**, then activate any **Rubric Version**.
 - See readable errors for model, rules, or configuration failures without altering the active
   **Rubric Version**.
+
+The **Generate/grade** view lets you:
+
+- Configure the pluggable **Sampling Strategy**: count, **Item Type** mix (user story, bug,
+  incident, change request, issue), topics, and one or more **Quality Profiles** with a 1–10
+  target score per active **Rubric** dimension and a derived aggregate target. The initial
+  stratified strategy balances targets across **Quality Profile** and **Item Type** and cycles
+  topics.
+- Start a background generation **Run** with the strong-role model (`LLM_STRONG_*`), watch
+  its status and progress stream over Server-Sent Events, and see readable persisted errors
+  when a **Run** fails.
+- Inspect persisted **Run** history and generated **Synthetic Project Board Items** after a
+  page reload, including target per-dimension scores, aggregate target, **Item Type**,
+  **Rubric Version**, generator model, and sampling context in **Provenance** metadata.
 
 The **Triage** view lets you:
 
@@ -454,3 +470,7 @@ Training API endpoints (mounted under `/training`):
 | `GET /training/api/triage` | Persisted **Triage** history |
 | `POST /training/api/triage` | Evaluate a **Project Board Item** against the active **Rubric Version** and persist the **Triage** |
 | `GET /training/api/triage/{id}` | Retrieve one persisted **Triage** result |
+| `GET /training/api/generation` | Persisted generation **Runs** and generated **Synthetic Project Board Items** |
+| `POST /training/api/generation/runs` | Configure sampling and start a background generation **Run** |
+| `GET /training/api/generation/runs/{id}` | Retrieve a persisted generation **Run** and its generated items |
+| `GET /training/api/generation/runs/{id}/stream` | Server-Sent Events stream of generation **Run** progress (`progress`, `done`, `failed`) |
