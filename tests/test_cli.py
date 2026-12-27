@@ -124,6 +124,40 @@ def test_check_success_reports_project_repo_and_llm(monkeypatch: pytest.MonkeyPa
     assert result.stderr == ""
 
 
+def test_check_forwards_configured_board_repo_and_prompt_to_collaborators(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _settings(github_project_owner="OtherOwner", github_project_number=42, github_repo="Other/repo")
+    project_calls: list[tuple[str, int]] = []
+    repo_calls: list[str] = []
+    prompts: list[str] = []
+
+    class _RecordingProjectClient:
+        def get_project(self, owner: str, number: int) -> ProjectInfo:
+            project_calls.append((owner, number))
+            return _project()
+
+    class _RecordingRepoClient:
+        def get_repository(self, full_name: str, *, verify_issues: bool = True) -> RepositoryInfo:
+            repo_calls.append(full_name)
+            return _repo()
+
+    class _RecordingLM:
+        def __call__(self, prompt: str) -> list[str]:
+            prompts.append(prompt)
+            return ["OK"]
+
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "project_client_from_settings", lambda settings: _RecordingProjectClient())
+    monkeypatch.setattr(cli, "repo_client_from_settings", lambda settings: _RecordingRepoClient())
+    monkeypatch.setattr(cli, "build_lm", lambda settings: _RecordingLM())
+
+    result = _invoke(["check"])
+
+    assert result.exit_code == 0
+    assert project_calls == [("OtherOwner", 42)]
+    assert repo_calls == ["Other/repo"]
+    assert prompts == ["Reply with exactly one word: OK"]
+
+
 def test_check_reports_missing_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings(
         github_project_token=None,

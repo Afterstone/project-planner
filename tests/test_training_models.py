@@ -59,6 +59,8 @@ def test_triage_evaluation_validates_scores_feedback_and_format_adherence() -> N
     assert result == TriageDimensionResult(name="Clarity", score=8, feedback="Clear.")
     assert TriageEvaluation(dimensions=(result,), format_adherence=None).format_adherence is None
     assert TriageEvaluation(dimensions=(result,), format_adherence=True).format_adherence is True
+    assert TriageDimensionResult(name="Clarity", score=1, feedback="Low.").score == 1
+    assert TriageDimensionResult(name="Clarity", score=10, feedback="High.").score == 10
     for bad_score in (0, 11, True, "8"):
         with pytest.raises(TriageValidationError, match="must be"):
             TriageDimensionResult(name="Clarity", score=bad_score, feedback="Clear.")  # type: ignore[arg-type]

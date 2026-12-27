@@ -53,6 +53,13 @@ def test_quality_profile_rejects_invalid_targets(targets: object, message: str) 
         QualityProfile(targets=targets)  # type: ignore[arg-type]
 
 
+def test_quality_profile_accepts_boundary_target_scores() -> None:
+    profile = QualityProfile(targets={"Clarity": 1, "Scope": 10})
+
+    assert dict(profile.targets) == {"Clarity": 1, "Scope": 10}
+    assert profile.aggregate_target == 5.5
+
+
 def test_sampling_config_normalizes_item_types_and_topics() -> None:
     config = SamplingConfig(
         count=3,
@@ -107,6 +114,18 @@ def test_sampling_config_requires_profiles_matching_active_rubric_dimensions() -
     )
 
     with pytest.raises(GenerationValidationError, match="match the active Rubric Version dimensions"):
+        config.validate_against(_rubric_version())
+
+
+def test_sampling_config_rejects_quality_profile_with_unknown_dimensions() -> None:
+    config = SamplingConfig(
+        count=2,
+        item_types={"user_story": 1},
+        topics=("Onboarding",),
+        quality_profiles=(QualityProfile(targets={"Clarity": 8, "Scope": 4, "Tone": 5}),),
+    )
+
+    with pytest.raises(GenerationValidationError, match="unknown: Tone"):
         config.validate_against(_rubric_version())
 
 
@@ -185,3 +204,58 @@ def test_stratified_sampling_balances_quality_profiles_across_uneven_item_type_m
     assert set(counts) == {(tuple(profile.targets.items()), item_type) for profile in profiles for item_type in ("user_story", "bug")}
     assert all(counts[(tuple(profile.targets.items()), "user_story")] == 2 for profile in profiles)
     assert all(counts[(tuple(profile.targets.items()), "bug")] == 1 for profile in profiles)
+
+
+def test_stratified_sampling_balances_profile_remainders_across_item_types() -> None:
+    profiles = (
+        QualityProfile(targets={"Clarity": 3, "Scope": 4}),
+        QualityProfile(targets={"Clarity": 5, "Scope": 6}),
+        QualityProfile(targets={"Clarity": 8, "Scope": 9}),
+    )
+    config = SamplingConfig(
+        count=10,
+        item_types={"user_story": 2, "bug": 2, "incident": 1},
+        topics=("onboarding",),
+        quality_profiles=profiles,
+    )
+
+    targets = StratifiedSamplingStrategy().sample(_rubric_version(), config)
+
+    assert len(targets) == 10
+    counts = Counter((target.item_type, target.quality_profile.targets["Clarity"]) for target in targets)
+    assert dict(counts) == {
+        ("user_story", 3): 2,
+        ("user_story", 5): 1,
+        ("user_story", 8): 1,
+        ("bug", 3): 1,
+        ("bug", 5): 2,
+        ("bug", 8): 1,
+        ("incident", 3): 1,
+        ("incident", 8): 1,
+    }
+    assert dict(Counter(target.quality_profile.targets["Clarity"] for target in targets)) == {3: 4, 5: 3, 8: 3}
+
+
+def test_stratified_sampling_carries_remainder_profile_totals_across_item_types() -> None:
+    profiles = (
+        QualityProfile(targets={"Clarity": 3, "Scope": 4}),
+        QualityProfile(targets={"Clarity": 5, "Scope": 6}),
+        QualityProfile(targets={"Clarity": 8, "Scope": 9}),
+    )
+    config = SamplingConfig(
+        count=4,
+        item_types={"user_story": 1, "bug": 1, "incident": 1, "change_request": 1},
+        topics=("onboarding",),
+        quality_profiles=profiles,
+    )
+
+    targets = StratifiedSamplingStrategy().sample(_rubric_version(), config)
+
+    counts = Counter((target.item_type, target.quality_profile.targets["Clarity"]) for target in targets)
+    assert dict(counts) == {
+        ("user_story", 3): 1,
+        ("bug", 5): 1,
+        ("incident", 8): 1,
+        ("change_request", 3): 1,
+    }
+    assert dict(Counter(target.quality_profile.targets["Clarity"] for target in targets)) == {3: 2, 5: 1, 8: 1}

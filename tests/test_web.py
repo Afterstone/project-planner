@@ -924,3 +924,14 @@ def test_app_reports_missing_project_token() -> None:
     body = response.json()
     assert body["error"]["code"] == "github_auth"
     assert "GITHUB_PROJECT_TOKEN" in body["error"]["message"]
+
+
+def test_create_app_default_training_factory_uses_provided_settings(tmp_path: Path) -> None:
+    settings = _settings(training_database_url=f"sqlite:///{tmp_path / 'training.db'}")
+    client = TestClient(create_app(settings=settings))
+
+    response = client.get("/training/api/rubric")
+
+    assert response.status_code == 200
+    assert response.json() == {"active_version": None, "versions": []}
+    assert (tmp_path / "training.db").exists()

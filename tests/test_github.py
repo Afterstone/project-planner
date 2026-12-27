@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from typing import cast
 
 import pytest
@@ -131,6 +132,21 @@ def test_get_project_parses_board_metadata() -> None:
     assert payload["variables"] == {"owner": "Afterstone", "number": 11}
 
 
+def test_get_project_parses_true_public_and_closed_flags() -> None:
+    payload = copy.deepcopy(_PROJECT_PAYLOAD)
+    data = cast("dict[str, object]", payload["data"])
+    owner = cast("dict[str, object]", data["repositoryOwner"])
+    project = cast("dict[str, object]", owner["projectV2"])
+    project["public"] = True
+    project["closed"] = True
+    client = _client(_FakeSession(post_response=_FakeResponse(200, payload)))
+
+    parsed = client.get_project("Afterstone", 11)
+
+    assert parsed.public is True
+    assert parsed.closed is True
+
+
 def test_forbidden_error_raises_access_error() -> None:
     payload = {
         "data": {"repositoryOwner": None},
@@ -148,6 +164,30 @@ def test_forbidden_error_raises_access_error() -> None:
         client.get_project("Afterstone", 11)
 
 
+@pytest.mark.parametrize(
+    ("errors", "expected_error"),
+    [
+        ([{"type": "FORBIDDEN", "message": "Operation blocked"}], GitHubAccessError),
+        ([{"type": "INSUFFICIENT_SCOPES", "message": "Operation blocked"}], GitHubAccessError),
+        ([{"message": "Resource not accessible by token"}], GitHubAccessError),
+        ([{"message": "Bad credentials"}], GitHubAccessError),
+        ([{"message": "Resource Not Accessible"}], GitHubAccessError),
+        ([{"message": "BAD CREDENTIALS"}], GitHubAccessError),
+        ([{"type": "OTHER", "message": "Something else"}], GitHubError),
+        (["not an object", {"type": "OTHER", "message": "Something else"}], GitHubError),
+        ([{"message": 42}, {"type": "OTHER", "message": "Something else"}], GitHubError),
+    ],
+)
+def test_graphql_errors_are_classified_by_type_text_and_case(errors: list[object], expected_error: type[GitHubError]) -> None:
+    payload: dict[str, object] = {"data": {"repositoryOwner": None}, "errors": errors}
+    client = _client(_FakeSession(post_response=_FakeResponse(200, payload)))
+
+    with pytest.raises(expected_error) as exc_info:
+        client.get_project("Afterstone", 11)
+
+    assert type(exc_info.value) is expected_error
+
+
 def test_http_401_raises_auth_error_naming_the_env_var() -> None:
     client = _client(
         _FakeSession(post_response=_FakeResponse(401, {"message": "Bad credentials"})),
@@ -163,6 +203,24 @@ def test_unexpected_http_status_raises_github_error() -> None:
 
     with pytest.raises(GitHubError, match="HTTP 500"):
         client.get_project("Afterstone", 11)
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_error"),
+    [
+        (403, GitHubAccessError),
+        (404, GitHubAccessError),
+        (405, GitHubError),
+    ],
+)
+def test_http_access_statuses_map_to_access_error_and_405_is_generic(status_code: int, expected_error: type[GitHubError]) -> None:
+    client = _client(_FakeSession(post_response=_FakeResponse(status_code, {"message": "denied"})))
+
+    with pytest.raises(expected_error) as exc_info:
+        client.get_project("Afterstone", 11)
+
+    assert type(exc_info.value) is expected_error
+    assert f"HTTP {status_code}" in str(exc_info.value)
 
 
 def test_network_failure_raises_github_error() -> None:
@@ -250,6 +308,17 @@ def test_get_repository_rejects_malformed_name() -> None:
 
     with pytest.raises(GitHubError, match="owner/name"):
         client.get_repository("not-a-repo")
+
+
+@pytest.mark.parametrize("full_name", ["owner/", "owner/name/extra", "/"])
+def test_get_repository_rejects_names_with_empty_or_extra_path_segments(full_name: str) -> None:
+    session = _FakeSession(get_responses=[_FakeResponse(200, _REPO_PAYLOAD)])
+    client = _client(session)
+
+    with pytest.raises(GitHubError, match="owner/name"):
+        client.get_repository(full_name, verify_issues=False)
+
+    assert session.get_calls == []
 
 
 def test_rest_401_raises_auth_error_naming_the_env_var() -> None:

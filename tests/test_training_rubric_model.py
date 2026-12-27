@@ -68,6 +68,17 @@ def test_llm_rubric_deriver_accepts_code_fenced_json_and_structured_lists() -> N
     assert fenced_dimensions == structured_dimensions
 
 
+def test_llm_rubric_deriver_accepts_pretty_printed_multi_line_fenced_json() -> None:
+    fenced = "```json\n" + json.dumps(_dimensions_payload(), indent=2) + "\n```"
+
+    dimensions = LLMRubricDeriver(predictor=_FakePredictor(SimpleNamespace(dimensions=fenced))).derive(_rules())
+
+    assert dimensions == (
+        dimension("Clarity", descriptor="The item is easy to understand."),
+        dimension("Actionability", descriptor="The item says what to build."),
+    )
+
+
 @pytest.mark.parametrize(
     ("payload", "expected_message"),
     [
