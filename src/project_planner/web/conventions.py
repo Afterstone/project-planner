@@ -17,8 +17,13 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from project_planner.web.serialization import (
+    COMMON_ERROR_RULES,
     DASHBOARD_ERROR_RULES,
     EXPECTED_BACKEND_ERRORS,
+    HTTP_BAD_GATEWAY,
+    HTTP_BAD_REQUEST,
+    HTTP_NOT_FOUND,
+    HTTP_SERVICE_UNAVAILABLE,
     ErrorRule,
     error_body,
     error_payload,
@@ -26,8 +31,13 @@ from project_planner.web.serialization import (
 )
 
 __all__ = [
+    "COMMON_ERROR_RULES",
     "DEFAULT_CROSS_ORIGIN_MESSAGE",
     "EXPECTED_BACKEND_ERRORS",
+    "HTTP_BAD_GATEWAY",
+    "HTTP_BAD_REQUEST",
+    "HTTP_NOT_FOUND",
+    "HTTP_SERVICE_UNAVAILABLE",
     "ErrorRule",
     "call_backend",
     "cross_origin_guard",
